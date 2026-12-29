@@ -410,6 +410,7 @@ void readGmxCategoryTree(QXmlStreamReader& xml,
 
 void readGmxDatafilesTree(QXmlStreamReader& xml,
                           const QDir& rootDir,
+                          const QString& relSubdir,
                           ResourceTreeNode& parentNode,
                           QVector<IncludedFileResource>& outFiles) {
     while (xml.readNextStartElement()) {
@@ -417,7 +418,10 @@ void readGmxDatafilesTree(QXmlStreamReader& xml,
             ResourceTreeNode grp;
             grp.isGroup = true;
             grp.name = xml.attributes().value(QStringLiteral("name")).toString();
-            readGmxDatafilesTree(xml, rootDir, grp, outFiles);
+            const QString childSubdir = relSubdir.isEmpty()
+                ? grp.name
+                : (relSubdir + QLatin1Char('/') + grp.name);
+            readGmxDatafilesTree(xml, rootDir, childSubdir, grp, outFiles);
             parentNode.children.append(std::move(grp));
         } else if (xml.name() == u"datafile") {
             IncludedFileResource inc;
@@ -454,10 +458,18 @@ void readGmxDatafilesTree(QXmlStreamReader& xml,
                 }
             }
             if (filename.isEmpty()) filename = inc.name;
+            const QString relPath = relSubdir.isEmpty()
+                ? filename
+                : (relSubdir + QLatin1Char('/') + filename);
             inc.origName = filename;
-            inc.filePath = filename;
-            inc.data = readBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + filename));
-            if (!inc.data.isEmpty()) inc.size = static_cast<quint32>(inc.data.size());
+            inc.filePath = relPath;
+            bool readOk = false;
+            inc.data = readBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + relPath), &readOk);
+            if (!readOk && !relSubdir.isEmpty()) {
+                inc.data = readBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + filename), &readOk);
+            }
+            inc.exists = readOk;
+            if (readOk) inc.size = static_cast<quint32>(inc.data.size());
 
             ResourceTreeNode leaf;
             leaf.isGroup = false;
@@ -1290,7 +1302,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 ResourceTreeNode root;
                 root.isGroup = true;
                 root.name = QStringLiteral("Included Files");
-                readGmxDatafilesTree(xml, rootDir, root, p.includedFiles);
+                readGmxDatafilesTree(xml, rootDir, QString(), root, p.includedFiles);
                 p.trees.insert(ResourceCategory::IncludedFiles, std::move(root));
             } else if (tag == u"NewExtensions") {
                 ResourceTreeNode root;
@@ -1440,14 +1452,30 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 ResourceTreeNode root;
                 root.isGroup = true;
                 root.name = QStringLiteral("Rooms");
+                quint32 nextInstId = 100000;
+                quint32 nextTileId = 10000000;
+                QSet<quint32> seenTileIds;
                 readGmxCategoryTree(xml, QStringLiteral("rooms"), QStringLiteral("room"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
                         RoomResource rm = loadRoomXml(rootDir, rel);
+                        for (auto& inst : rm.instances) {
+                            inst.id = nextInstId++;
+                        }
+                        for (auto& tl : rm.tiles) {
+                            if (tl.id < 10000000u || seenTileIds.contains(tl.id)) {
+                                tl.id = nextTileId++;
+                            } else if (tl.id >= nextTileId) {
+                                nextTileId = tl.id + 1;
+                            }
+                            seenTileIds.insert(tl.id);
+                        }
                         const QString name = rm.name;
                         const int slot = p.rooms.append(std::move(rm));
                         p.roomOrder.append(slot);
                         return name;
                     });
+                p.lastInstanceId = nextInstId;
+                p.lastTileId = nextTileId;
                 p.trees.insert(ResourceCategory::Rooms, std::move(root));
             } else if (tag == u"constants") {
                 while (xml.readNextStartElement()) {
@@ -1982,9 +2010,12 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
 
     // --- Included files payloads ---
     for (const auto& inc : project.includedFiles) {
-        if (!inc.data.isEmpty()) {
-            const QString fname = inc.origName.isEmpty() ? inc.name : inc.origName;
-            writeBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + fname), inc.data);
+        if (inc.exists || !inc.data.isEmpty()) {
+            QString rel = inc.filePath.isEmpty() ? (inc.origName.isEmpty() ? inc.name : inc.origName) : inc.filePath;
+            rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
+            if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
+            writeBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + rel), inc.data);
         }
     }
 
@@ -2134,20 +2165,36 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
             w.writeEndElement();
         };
 
-        std::function<void(QXmlStreamWriter&, const QVector<ResourceTreeNode>&)> writeDatafilesTree =
-            [&](QXmlStreamWriter& w, const QVector<ResourceTreeNode>& nodes) {
+        std::function<void(QXmlStreamWriter&, const QString&, const QVector<ResourceTreeNode>&)> writeDatafilesTree =
+            [&](QXmlStreamWriter& w, const QString& subdir, const QVector<ResourceTreeNode>& nodes) {
                 for (const auto& n : nodes) {
                     if (n.isGroup) {
                         w.writeStartElement(QStringLiteral("datafiles"));
                         w.writeAttribute(QStringLiteral("name"), n.name);
-                        writeDatafilesTree(w, n.children);
+                        const QString childSub = subdir.isEmpty() ? n.name : (subdir + QLatin1Char('/') + n.name);
+                        writeDatafilesTree(w, childSub, n.children);
                         w.writeEndElement();
                     } else {
+                        const QString expectRel = subdir.isEmpty() ? n.name : (subdir + QLatin1Char('/') + n.name);
+                        const IncludedFileResource* matched = nullptr;
                         for (const auto& inc : project.includedFiles) {
-                            if (inc.name == n.name) {
-                                writeDatafileElem(w, inc);
+                            QString fp = inc.filePath;
+                            fp.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                            if (fp.compare(expectRel, Qt::CaseInsensitive) == 0) {
+                                matched = &inc;
                                 break;
                             }
+                        }
+                        if (!matched) {
+                            for (const auto& inc : project.includedFiles) {
+                                if (inc.name == n.name) {
+                                    matched = &inc;
+                                    break;
+                                }
+                            }
+                        }
+                        if (matched) {
+                            writeDatafileElem(w, *matched);
                         }
                     }
                 }
@@ -2158,7 +2205,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
         xml.writeAttribute(QStringLiteral("name"), QStringLiteral("datafiles"));
         if (const auto* dfTree = project.findCategoryTree(ResourceCategory::IncludedFiles);
             dfTree && !dfTree->children.isEmpty()) {
-            writeDatafilesTree(xml, dfTree->children);
+            writeDatafilesTree(xml, QString(), dfTree->children);
         } else {
             for (const auto& inc : project.includedFiles) {
                 writeDatafileElem(xml, inc);

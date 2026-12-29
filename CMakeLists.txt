@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(GameMakerQt
     VERSION 0.1.0
     DESCRIPTION "Cross-platform Qt6 recreation of GameMaker 8 / GameMaker: Studio 1.4 IDE"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 set(CMAKE_CXX_STANDARD 20)
@@ -52,6 +52,141 @@ add_library(gmide_formats STATIC
 )
 target_include_directories(gmide_formats PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gmide_formats PUBLIC gmide_core Qt6::Core Qt6::Gui)
+
+# Third-party in-process audio codecs from git submodules (libogg + libvorbis + miniaudio)
+set(GM_OGG_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${GM_OGG_GEN_DIR}/ogg")
+file(WRITE "${GM_OGG_GEN_DIR}/ogg/config_types.h"
+"#ifndef __CONFIG_TYPES_H__\n"
+"#define __CONFIG_TYPES_H__\n"
+"#include <stdint.h>\n"
+"typedef int16_t ogg_int16_t;\n"
+"typedef uint16_t ogg_uint16_t;\n"
+"typedef int32_t ogg_int32_t;\n"
+"typedef uint32_t ogg_uint32_t;\n"
+"typedef int64_t ogg_int64_t;\n"
+"typedef uint64_t ogg_uint64_t;\n"
+"#endif\n"
+)
+
+add_library(gm_ogg STATIC
+    third_party/ogg/src/bitwise.c
+    third_party/ogg/src/framing.c
+)
+target_include_directories(gm_ogg PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ogg/include
+    ${GM_OGG_GEN_DIR}
+)
+
+add_library(gm_vorbis STATIC
+    third_party/vorbis/lib/mdct.c
+    third_party/vorbis/lib/smallft.c
+    third_party/vorbis/lib/block.c
+    third_party/vorbis/lib/envelope.c
+    third_party/vorbis/lib/window.c
+    third_party/vorbis/lib/lsp.c
+    third_party/vorbis/lib/lpc.c
+    third_party/vorbis/lib/analysis.c
+    third_party/vorbis/lib/synthesis.c
+    third_party/vorbis/lib/psy.c
+    third_party/vorbis/lib/info.c
+    third_party/vorbis/lib/floor1.c
+    third_party/vorbis/lib/floor0.c
+    third_party/vorbis/lib/res0.c
+    third_party/vorbis/lib/mapping0.c
+    third_party/vorbis/lib/registry.c
+    third_party/vorbis/lib/codebook.c
+    third_party/vorbis/lib/sharedbook.c
+    third_party/vorbis/lib/lookup.c
+    third_party/vorbis/lib/bitrate.c
+    third_party/vorbis/lib/vorbisenc.c
+    third_party/vorbis/lib/vorbisfile.c
+)
+target_include_directories(gm_vorbis
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vorbis/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vorbis/lib
+)
+target_link_libraries(gm_vorbis PUBLIC gm_ogg)
+if(UNIX)
+    target_link_libraries(gm_vorbis PUBLIC m)
+endif()
+if(MSVC)
+    target_compile_definitions(gm_vorbis PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
+    target_compile_options(gm_ogg PRIVATE /W0)
+    target_compile_options(gm_vorbis PRIVATE /W0)
+else()
+    target_compile_options(gm_ogg PRIVATE -w)
+    target_compile_options(gm_vorbis PRIVATE -w)
+endif()
+
+# Third-party GLSL ES frontend from git submodule (glslang, frontend AST only - no SPIR-V/binaries/tests)
+set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+set(ENABLE_SPIRV OFF CACHE BOOL "" FORCE)
+set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENABLE_PCH OFF CACHE BOOL "" FORCE)
+set(ENABLE_RTTI ON CACHE BOOL "" FORCE)
+set(ENABLE_EXCEPTIONS ON CACHE BOOL "" FORCE)
+add_subdirectory(third_party/glslang EXCLUDE_FROM_ALL)
+set_target_properties(glslang glslang-default-resource-limits PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+if(MSVC)
+    target_compile_options(glslang PRIVATE /W0)
+    target_compile_options(glslang-default-resource-limits PRIVATE /W0)
+else()
+    target_compile_options(glslang PRIVATE -w)
+    target_compile_options(glslang-default-resource-limits PRIVATE -w)
+endif()
+
+# Native high-performance C++20 asset & GML compiler library (pluggable multi-backend)
+add_library(gmide_compiler STATIC
+    src/compiler/CompilerTypes.h
+    src/compiler/ICompilerBackend.h
+    src/compiler/CompilerDriver.h
+    src/compiler/CompilerDriver.cpp
+    src/compiler/assets/BinaryBuffer.h
+    src/compiler/assets/MiniaudioImpl.c
+    src/compiler/assets/AudioTranscoder.h
+    src/compiler/assets/AudioTranscoder.cpp
+    src/compiler/assets/ShaderTranspiler.h
+    src/compiler/assets/ShaderTranspiler.cpp
+    src/compiler/assets/TexturePacker.h
+    src/compiler/assets/TexturePacker.cpp
+    src/compiler/frontend/GmlBuiltins.h
+    src/compiler/frontend/GmlBuiltins.cpp
+    src/compiler/frontend/GmlToken.h
+    src/compiler/frontend/GmlLexer.h
+    src/compiler/frontend/GmlLexer.cpp
+    src/compiler/frontend/GmlAst.h
+    src/compiler/frontend/GmlParser.h
+    src/compiler/frontend/GmlParser.cpp
+    src/compiler/frontend/DnDTranspiler.h
+    src/compiler/frontend/DnDTranspiler.cpp
+    src/compiler/backends/gms14/VmBytecode.h
+    src/compiler/backends/gms14/GmlVmCodegen.h
+    src/compiler/backends/gms14/GmlVmCodegen.cpp
+    src/compiler/backends/gms14/IffWriter.h
+    src/compiler/backends/gms14/IffWriter.cpp
+    src/compiler/backends/gms14/Gms14IffBackend.h
+    src/compiler/backends/gms14/Gms14IffBackend.cpp
+)
+target_include_directories(gmide_compiler
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio
+)
+target_link_libraries(gmide_compiler
+    PUBLIC gmide_formats gmide_core gm_vorbis gm_ogg Qt6::Core Qt6::Gui
+    PRIVATE glslang::glslang glslang::glslang-default-resource-limits
+)
+
+# Standalone CLI compiler executable (invoked by IDE ToolchainRunner and usable from CI/CLI)
+add_executable(gm_compiler
+    src/compiler/cli/main.cpp
+)
+set_target_properties(gm_compiler PROPERTIES OUTPUT_NAME "gm-compiler")
+target_link_libraries(gm_compiler PRIVATE gmide_compiler gmide_formats gmide_core Qt6::Core Qt6::Gui)
 
 # Skinning & icon resource library
 add_library(gmide_skin STATIC
@@ -148,7 +283,7 @@ add_library(gmide_ui STATIC
     src/ui/dialogs/ConfigManagerDialog.cpp
 )
 target_include_directories(gmide_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(gmide_ui PUBLIC gmide_core gmide_formats gmide_skin Qt6::Widgets Qt6::Multimedia)
+target_link_libraries(gmide_ui PUBLIC gmide_core gmide_formats gmide_compiler gmide_skin Qt6::Widgets Qt6::Multimedia)
 
 # Main executable
 qt_add_executable(GameMakerQt

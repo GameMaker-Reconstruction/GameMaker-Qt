@@ -1,5 +1,6 @@
 #include "core/ToolchainRunner.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -132,6 +133,25 @@ QStringList ToolchainRunner::splitCommandArgs(const QString& raw) {
 }
 
 QString ToolchainRunner::resolveGmsCompiler(const AppSettings& settings) {
+    if (settings.useBuiltInGmsCompiler) {
+#ifdef Q_OS_WIN
+        const QString exeName = QStringLiteral("gm-compiler.exe");
+#else
+        const QString exeName = QStringLiteral("gm-compiler");
+#endif
+        const QStringList searchDirs = {
+            QCoreApplication::applicationDirPath(),
+            QDir::currentPath(),
+            QDir(QDir::currentPath()).filePath(QStringLiteral("build")),
+        };
+        for (const QString& dir : searchDirs) {
+            if (dir.isEmpty()) continue;
+            const QString cand = QDir(dir).filePath(exeName);
+            if (QFileInfo::exists(cand)) {
+                return QDir::toNativeSeparators(QFileInfo(cand).absoluteFilePath());
+            }
+        }
+    }
     const QString configured = settings.gmsAssetCompilerPath.trimmed();
     if (!configured.isEmpty() && QFileInfo::exists(configured)) {
         return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
@@ -144,13 +164,22 @@ QString ToolchainRunner::resolveGmsRunner(const AppSettings& settings, const QSt
     if (!configured.isEmpty() && QFileInfo::exists(configured)) {
         return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
     }
+    QStringList searchDirs;
+    const QString extCompiler = settings.gmsAssetCompilerPath.trimmed();
+    if (!extCompiler.isEmpty()) {
+        searchDirs << QFileInfo(extCompiler).absolutePath();
+    }
     if (!compilerPath.isEmpty()) {
-        const QDir dir = QFileInfo(compilerPath).dir();
+        searchDirs << QFileInfo(compilerPath).absolutePath();
+    }
 #ifdef Q_OS_WIN
-        const QStringList candidates = {QStringLiteral("Runner.exe")};
+    const QStringList candidates = {QStringLiteral("Runner.exe")};
 #else
-        const QStringList candidates = {QStringLiteral("Runner"), QStringLiteral("Runner.exe")};
+    const QStringList candidates = {QStringLiteral("Runner"), QStringLiteral("Runner.exe")};
 #endif
+    for (const QString& dirPath : searchDirs) {
+        if (dirPath.isEmpty()) continue;
+        const QDir dir(dirPath);
         for (const QString& name : candidates) {
             const QString cand = dir.filePath(name);
             if (QFileInfo::exists(cand)) {
@@ -166,13 +195,22 @@ QString ToolchainRunner::resolveGmsDebugger(const AppSettings& settings, const Q
     if (!configured.isEmpty() && QFileInfo::exists(configured)) {
         return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
     }
+    QStringList searchDirs;
+    const QString extCompiler = settings.gmsAssetCompilerPath.trimmed();
+    if (!extCompiler.isEmpty()) {
+        searchDirs << QFileInfo(extCompiler).absolutePath();
+    }
     if (!compilerPath.isEmpty()) {
-        const QDir dir = QFileInfo(compilerPath).dir();
-        const QStringList candidates = {
-            QStringLiteral("GMDebug/GMDebug.exe"),
-            QStringLiteral("GMDebug.exe"),
-            QStringLiteral("GMDebug/GMDebug"),
-        };
+        searchDirs << QFileInfo(compilerPath).absolutePath();
+    }
+    const QStringList candidates = {
+        QStringLiteral("GMDebug/GMDebug.exe"),
+        QStringLiteral("GMDebug.exe"),
+        QStringLiteral("GMDebug/GMDebug"),
+    };
+    for (const QString& dirPath : searchDirs) {
+        if (dirPath.isEmpty()) continue;
+        const QDir dir(dirPath);
         for (const QString& rel : candidates) {
             const QString cand = dir.filePath(rel);
             if (QFileInfo::exists(cand)) {

@@ -530,17 +530,20 @@ QWidget* PreferencesDialog::createWebServerTab() {
 }
 
 // ============================================================================
-// Tab 6: GMS 1.4 External Toolchain
+// Tab 6: GMS 1.4 Toolchain
 // ============================================================================
 QWidget* PreferencesDialog::createGmsToolchainTab() {
     auto* page = new QWidget();
     auto* outer = new QGroupBox(page);
     outer->setGeometry(1, 1, 603, 378);
 
-    auto* grp = new QGroupBox(tr(" GameMaker: Studio 1.4 External Compiler & Runner "), outer);
-    grp->setGeometry(13, 14, 575, 164);
+    auto* grp = new QGroupBox(tr(" GameMaker: Studio 1.4 Compiler && Runner "), outer);
+    grp->setGeometry(13, 14, 575, 196);
 
-    auto addExeRow = [&](int y, const QString& lbl, QLineEdit*& edit, const QString& title) {
+    m_useBuiltInGmsCompiler = new QCheckBox(tr("Use built-in C++ compiler (gm-compiler)"), grp);
+    m_useBuiltInGmsCompiler->setGeometry(14, 24, 340, 17);
+
+    auto addExeRow = [&](int y, const QString& lbl, QLineEdit*& edit, const QString& title) -> QPushButton* {
         (new QLabel(lbl, grp))->setGeometry(14, y + 2, 180, 15);
         edit = new QLineEdit(grp);
         edit->setGeometry(198, y, 332, 19);
@@ -549,16 +552,22 @@ QWidget* PreferencesDialog::createGmsToolchainTab() {
         connect(btn, &QPushButton::clicked, this, [this, edit, title]() {
             browseExecutable(edit, title);
         });
+        return btn;
     };
 
-    addExeRow(26, tr("Asset Compiler (GMAssetCompiler):"), m_gmsCompilerEdit, tr("Select GMAssetCompiler Executable"));
-    addExeRow(58, tr("Windows Runner (Runner.exe):"), m_gmsRunnerEdit, tr("Select GMS Runner Executable"));
-    addExeRow(90, tr("Debugger (GMDebug):"), m_gmsDebuggerEdit, tr("Select GMS Debugger Executable"));
+    m_gmsCompilerBrowseBtn = addExeRow(54, tr("External Compiler (GMAssetCompiler):"), m_gmsCompilerEdit, tr("Select GMAssetCompiler Executable"));
+    addExeRow(86, tr("Windows Runner (Runner.exe):"), m_gmsRunnerEdit, tr("Select GMS Runner Executable"));
+    addExeRow(118, tr("Debugger (GMDebug):"), m_gmsDebuggerEdit, tr("Select GMS Debugger Executable"));
 
-    (new QLabel(tr("Extra Compiler Arguments:"), grp))->setGeometry(14, 124, 180, 15);
+    (new QLabel(tr("Extra Compiler Arguments:"), grp))->setGeometry(14, 152, 180, 15);
     m_gmsExtraArgsEdit = new QLineEdit(grp);
-    m_gmsExtraArgsEdit->setGeometry(198, 122, 362, 19);
+    m_gmsExtraArgsEdit->setGeometry(198, 150, 362, 19);
     m_gmsExtraArgsEdit->setPlaceholderText(tr("Optional extra compiler arguments"));
+
+    connect(m_useBuiltInGmsCompiler, &QCheckBox::toggled, this, [this](bool builtIn) {
+        if (m_gmsCompilerEdit) m_gmsCompilerEdit->setEnabled(!builtIn);
+        if (m_gmsCompilerBrowseBtn) m_gmsCompilerBrowseBtn->setEnabled(!builtIn);
+    });
 
     return page;
 }
@@ -571,7 +580,7 @@ QWidget* PreferencesDialog::createGm8ToolchainTab() {
     auto* outer = new QGroupBox(page);
     outer->setGeometry(1, 1, 603, 378);
 
-    auto* grp = new QGroupBox(tr(" GameMaker 8.0 / 8.1 / 8.2 External Compiler & Runner "), outer);
+    auto* grp = new QGroupBox(tr(" GameMaker 8.0 / 8.1 / 8.2 External Compiler && Runner "), outer);
     grp->setGeometry(13, 14, 575, 198);
 
     auto addExeRow = [&](int y, const QString& lbl, QLineEdit*& edit, const QString& title) {
@@ -698,6 +707,9 @@ void PreferencesDialog::populateFromSettings() {
     m_webPortToEdit->setText(QString::number(m_settings.webServerPortTo));
     m_webAllowedIpsEdit->setPlainText(m_settings.webAllowedIps);
 
+    m_useBuiltInGmsCompiler->setChecked(m_settings.useBuiltInGmsCompiler);
+    m_gmsCompilerEdit->setEnabled(!m_settings.useBuiltInGmsCompiler);
+    if (m_gmsCompilerBrowseBtn) m_gmsCompilerBrowseBtn->setEnabled(!m_settings.useBuiltInGmsCompiler);
     m_gmsCompilerEdit->setText(m_settings.gmsAssetCompilerPath);
     m_gmsRunnerEdit->setText(m_settings.gmsRunnerPath);
     m_gmsDebuggerEdit->setText(m_settings.gmsDebuggerPath);
@@ -799,6 +811,7 @@ void PreferencesDialog::collectIntoSettings() {
     m_settings.webServerPortTo = readInt(m_webPortToEdit, m_settings.webServerPortTo, 1024, 65535);
     m_settings.webAllowedIps = m_webAllowedIpsEdit->toPlainText();
 
+    m_settings.useBuiltInGmsCompiler = m_useBuiltInGmsCompiler->isChecked();
     m_settings.gmsAssetCompilerPath = m_gmsCompilerEdit->text().trimmed();
     m_settings.gmsRunnerPath = m_gmsRunnerEdit->text().trimmed();
     m_settings.gmsDebuggerPath = m_gmsDebuggerEdit->text().trimmed();

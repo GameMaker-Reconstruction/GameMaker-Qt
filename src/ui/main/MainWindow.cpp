@@ -1,4 +1,6 @@
 #include "ui/main/MainWindow.h"
+#include "compiler/frontend/DnDTranspiler.h"
+#include "compiler/frontend/GmlParser.h"
 #include "core/LocalizationManager.h"
 #include "core/ToolchainRunner.h"
 #include "formats/GmxBackend.h"
@@ -2577,30 +2579,56 @@ void MainWindow::onCheckAllScripts() {
     int totalIssues = 0;
     m_compileForm->setUserVisible(true);
     m_compileForm->showCompileTab();
-    m_compileForm->appendCompileLine(tr("--- Checking all scripts and object code actions ---"));
+    m_compileForm->appendCompileLine(tr("--- Checking all scripts, objects, timelines, and room code (native GML parser) ---"));
+
+    compiler::CompileSymbolTable symbols;
+    for (const auto& mc : m_project.macros) {
+        if (!mc.name.trimmed().isEmpty()) {
+            symbols.macros[mc.name.trimmed().toStdString()] = mc.value.toStdString();
+        }
+    }
+
+    auto checkCodeUnit = [&](const QString& label, const QString& code) {
+        if (code.trimmed().isEmpty()) return;
+        const QByteArray utf8 = code.toUtf8();
+        compiler::GmlProgram prog;
+        QVector<compiler::CompileDiagnostic> diags;
+        compiler::GmlParser::parse(
+            std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
+            label, symbols, prog, diags);
+        for (const auto& d : diags) {
+            m_compileForm->appendCompileLine(
+                tr("%1 (line %2, col %3): %4").arg(label).arg(d.line).arg(d.column).arg(d.message));
+            ++totalIssues;
+        }
+    };
 
     for (int i = 0; i < m_project.scripts.slotCount(); ++i) {
         if (const auto* sc = m_project.scripts.atSlot(i)) {
-            for (const auto& e : GmlDictionary::checkSyntax(sc->code)) {
-                m_compileForm->appendCompileLine(
-                    tr("Script %1 (line %2, col %3): %4").arg(sc->name).arg(e.line).arg(e.column).arg(e.message));
-                ++totalIssues;
-            }
+            checkCodeUnit(tr("Script %1").arg(sc->name), sc->code);
         }
     }
     for (int i = 0; i < m_project.objects.slotCount(); ++i) {
         if (const auto* obj = m_project.objects.atSlot(i)) {
             for (const auto& ev : obj->events) {
-                for (const auto& act : ev.actions) {
-                    if (act.libId == 1 && act.id == 603 && !act.arguments.isEmpty()) {
-                        for (const auto& e : GmlDictionary::checkSyntax(act.arguments.first().value)) {
-                            m_compileForm->appendCompileLine(
-                                tr("Object %1 [%2] (line %3, col %4): %5")
-                                    .arg(obj->name, eventDisplayName(ev)).arg(e.line).arg(e.column).arg(e.message));
-                            ++totalIssues;
-                        }
-                    }
-                }
+                const QString gml = compiler::DnDTranspiler::transpileActions(ev.actions);
+                checkCodeUnit(tr("Object %1 [%2]").arg(obj->name, eventDisplayName(ev)), gml);
+            }
+        }
+    }
+    for (int i = 0; i < m_project.timelines.slotCount(); ++i) {
+        if (const auto* tl = m_project.timelines.atSlot(i)) {
+            for (const auto& mom : tl->moments) {
+                const QString gml = compiler::DnDTranspiler::transpileActions(mom.actions);
+                checkCodeUnit(tr("Timeline %1 [step %2]").arg(tl->name).arg(mom.step), gml);
+            }
+        }
+    }
+    for (int i = 0; i < m_project.rooms.slotCount(); ++i) {
+        if (const auto* rm = m_project.rooms.atSlot(i)) {
+            checkCodeUnit(tr("Room %1 [Creation Code]").arg(rm->name), rm->creationCode);
+            for (const auto& inst : rm->instances) {
+                checkCodeUnit(tr("Room %1 [%2]").arg(rm->name, inst.name), inst.creationCode);
             }
         }
     }

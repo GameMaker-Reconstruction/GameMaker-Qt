@@ -152,7 +152,9 @@ private:
     QPlainTextEdit* m_webAllowedIpsEdit = nullptr;
 
     // GMS 1.4 Toolchain tab widgets
+    QCheckBox* m_useBuiltInGmsCompiler = nullptr;
     QLineEdit* m_gmsCompilerEdit = nullptr;
+    QPushButton* m_gmsCompilerBrowseBtn = nullptr;
     QLineEdit* m_gmsRunnerEdit = nullptr;
     QLineEdit* m_gmsDebuggerEdit = nullptr;
     QLineEdit* m_gmsExtraArgsEdit = nullptr;

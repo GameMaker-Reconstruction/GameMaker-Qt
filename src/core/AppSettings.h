@@ -95,6 +95,7 @@ struct AppSettings {
     QString webAllowedIps = QStringLiteral("127.0.0.1/8");
 
     // --- External Toolchains (GM 8.x and GMS 1.4 configured separately) ---
+    bool useBuiltInGmsCompiler = true;
     QString gmsAssetCompilerPath;
     QString gmsRunnerPath;
     QString gmsDebuggerPath;

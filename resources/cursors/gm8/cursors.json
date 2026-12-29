@@ -1,0 +1,182 @@
+{
+  "CHANGE_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 22,
+    "width": 32,
+    "height": 32
+  },
+  "CIRC_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "ERASE_CURSOR": {
+    "hotspot_x": 16,
+    "hotspot_y": 16,
+    "width": 32,
+    "height": 32
+  },
+  "FILL_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 22,
+    "width": 32,
+    "height": 32
+  },
+  "LINE_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "MOVE_CURSOR": {
+    "hotspot_x": 10,
+    "hotspot_y": 10,
+    "width": 32,
+    "height": 32
+  },
+  "PAINT_CURSOR": {
+    "hotspot_x": 15,
+    "hotspot_y": 18,
+    "width": 32,
+    "height": 32
+  },
+  "PICK_CURSOR": {
+    "hotspot_x": 3,
+    "hotspot_y": 17,
+    "width": 32,
+    "height": 32
+  },
+  "POLYGON_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "POLYLINE_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "RECT_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "RRECT_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SPRAY_CURSOR": {
+    "hotspot_x": 8,
+    "hotspot_y": 22,
+    "width": 32,
+    "height": 32
+  },
+  "SRECT_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SRECT_CURSOR_M": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SRECT_CURSOR_P": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SSPRAY_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SSPRAY_CURSOR_M": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SSPRAY_CURSOR_P": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SWAND_CURSOR": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SWAND_CURSOR_M": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "SWAND_CURSOR_P": {
+    "hotspot_x": 9,
+    "hotspot_y": 9,
+    "width": 32,
+    "height": 32
+  },
+  "TEXT_CURSOR": {
+    "hotspot_x": 16,
+    "hotspot_y": 16,
+    "width": 32,
+    "height": 32
+  },
+  "32761": {
+    "hotspot_x": 7,
+    "hotspot_y": 1,
+    "width": 32,
+    "height": 32
+  },
+  "32762": {
+    "hotspot_x": 0,
+    "hotspot_y": 0,
+    "width": 32,
+    "height": 32
+  },
+  "32763": {
+    "hotspot_x": 0,
+    "hotspot_y": 0,
+    "width": 32,
+    "height": 32
+  },
+  "32764": {
+    "hotspot_x": 14,
+    "hotspot_y": 12,
+    "width": 32,
+    "height": 32
+  },
+  "32765": {
+    "hotspot_x": 16,
+    "hotspot_y": 14,
+    "width": 32,
+    "height": 32
+  },
+  "32766": {
+    "hotspot_x": 0,
+    "hotspot_y": 0,
+    "width": 32,
+    "height": 32
+  },
+  "32767": {
+    "hotspot_x": 2,
+    "hotspot_y": 2,
+    "width": 32,
+    "height": 32
+  }
+}

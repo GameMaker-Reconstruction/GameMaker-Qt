@@ -1,0 +1,41 @@
+# Build outputs
+/build/
+/out/
+/cmake-build-*/
+CMakeUserPresets.json
+*.user
+
+# Local proprietary reference binaries, extracted DFM dumps & sample files
+/analysis/
+/docs/dfm_reference/
+
+# Compiled binaries, object files & debug symbols
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.tlog
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+
+# IDE / OS / temp files
+/.vs/
+/.vscode/
+/.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.tmp
+*.bak
+*.log
+*.swp
+*~
+
+# Python caches
+__pycache__/
+*.py[cod]

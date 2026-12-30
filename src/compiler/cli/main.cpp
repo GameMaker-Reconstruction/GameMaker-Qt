@@ -54,6 +54,7 @@ int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
 
     gmide::compiler::CompileOptions opts;
+    bool explicitTargetMask = false;
     opts.onLog = [](const QString& line) {
         const QByteArray utf8 = line.toUtf8();
         std::fwrite(utf8.constData(), 1, static_cast<size_t>(utf8.size()), stdout);
@@ -101,6 +102,7 @@ int main(int argc, char* argv[]) {
                 opts.targetMachine = val;
             } else if (key == QStringLiteral("tgt") || key == QStringLiteral("target")) {
                 opts.targetMask = val.toLongLong();
+                explicitTargetMask = true;
             } else if (key == QStringLiteral("tp") || key == QStringLiteral("texturepage")) {
                 opts.texturePageSize = val.toInt();
             } else if (key == QStringLiteral("j") || key == QStringLiteral("jobs") || key == QStringLiteral("numprocessors")) {
@@ -136,8 +138,26 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        if (opts.projectPath.isEmpty()) {
+        if (!explicitTargetMask) {
+        const QString m = opts.targetMachine.trimmed().toLower();
+        if (m == QStringLiteral("ubuntu") || m == QStringLiteral("linux")) {
+            opts.targetMask = 128;
+        } else if (m == QStringLiteral("mac") || m == QStringLiteral("macos") || m == QStringLiteral("osx")) {
+            opts.targetMask = 2;
+        }
+    }
+
+    if (opts.projectPath.isEmpty()) {
             opts.projectPath = stripQuotes(a);
+        }
+    }
+
+    if (!explicitTargetMask) {
+        const QString m = opts.targetMachine.trimmed().toLower();
+        if (m == QStringLiteral("ubuntu") || m == QStringLiteral("linux")) {
+            opts.targetMask = 128;
+        } else if (m == QStringLiteral("mac") || m == QStringLiteral("macos") || m == QStringLiteral("osx")) {
+            opts.targetMask = 2;
         }
     }
 

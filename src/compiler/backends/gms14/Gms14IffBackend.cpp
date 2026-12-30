@@ -620,7 +620,12 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         normOrig.replace(QLatin1Char('\\'), QLatin1Char('/'));
         QString baseName = QFileInfo(normOrig).completeBaseName();
         if (baseName.isEmpty()) baseName = snd->name;
-        const QString fileName = baseName + (finalExt.startsWith(QLatin1Char('.')) ? finalExt : (QLatin1Char('.') + finalExt));
+        QString fileName = baseName + (finalExt.startsWith(QLatin1Char('.')) ? finalExt : (QLatin1Char('.') + finalExt));
+        if (targetLinux && snd->streamed) {
+            // YoYo Games Linux Runner's COggAudio lowercases external streamed audio filenames
+            // when opening assets/<file>, so mixed-case files fail to load on case-sensitive Linux FS.
+            fileName = fileName.toLower();
+        }
 
         const int grp = useNewAudio ? std::clamp(snd->audioGroup, 0, audioGroupCount - 1) : 0;
         soundGroups[i] = grp;
@@ -899,6 +904,45 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         const int32_t idx = static_cast<int32_t>(expandedScripts.size() + i);
         symbols.resources[nm] = idx;
         symbols.scriptNames.insert(nm);
+    }
+
+    // Register functions & fallback constants from extensions excluded by CopyToMask for this target
+    // (e.g. Windows-only DLL extensions when building for Linux/macOS) so GML calls compile to safe
+    // no-op stubs instead of unresolved FUNC entries that crash the runner at load time.
+    for (const auto& ext : project.gmsExtensions) {
+        const bool extAllowed = maskAllowsTarget(ext.configCopyToMask, cfgName, options.targetMask);
+        for (const auto& ef : ext.files) {
+            const bool fileAllowed = extAllowed && maskAllowsTarget(ef.configCopyToMask, cfgName, options.targetMask);
+            if (fileAllowed) continue;
+            for (const auto& ec : ef.constants) {
+                const std::string cname = ec.name.trimmed().toStdString();
+                if (!cname.empty() && symbols.macros.find(cname) == symbols.macros.end()) {
+                    symbols.macros[cname] = ec.value.toStdString();
+                }
+            }
+            auto registerStub = [&](const std::string& fnName) {
+                if (fnName.empty()) return;
+                if (symbols.extensionFuncNames.count(fnName) || symbols.scriptNames.count(fnName)) return;
+                symbols.stubbedExtensionFuncNames.insert(fnName);
+            };
+            for (const auto& fn : ef.functions) {
+                registerStub(fn.name.trimmed().toStdString());
+            }
+            if (ef.kind == 2) {
+                const QString gmlPath = resolveExtensionSourceFile(project, ext, ef.filename);
+                if (!gmlPath.isEmpty()) {
+                    QFile gf(gmlPath);
+                    if (gf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        QVector<PendingGmlScript> excludedScripts;
+                        splitDefineScripts(QFileInfo(ef.filename).completeBaseName(),
+                                           QString::fromUtf8(gf.readAll()), true, excludedScripts);
+                        for (const auto& es : excludedScripts) {
+                            registerStub(es.name.toStdString());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Prepare transpiled GML sources for all object events, timeline moments, and rooms

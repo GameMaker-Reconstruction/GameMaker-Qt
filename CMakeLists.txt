@@ -14,6 +14,19 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# Work around CMake + Ninja double-encoding MSVC /showIncludes prefix on Chinese Windows under UTF-8 terminals
+# (prevents Ninja from silently dropping all .h header dependencies and producing stale .obj ABI mismatches).
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND DEFINED CMAKE_CL_SHOWINCLUDES_PREFIX)
+    string(ASCII 229 168 137 227 132 166 229 137 176 _gm_mojibake_zh_prefix)
+    string(FIND "${CMAKE_CL_SHOWINCLUDES_PREFIX}" "${_gm_mojibake_zh_prefix}" _gm_mojibake_pos)
+    if(NOT _gm_mojibake_pos EQUAL -1)
+        string(ASCII 230 179 168 230 132 143 58 32 229 140 133 229 144 171 230 150 135 228 187 182 58 32 32 _gm_utf8_zh_prefix)
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "${_gm_utf8_zh_prefix}")
+        set(CMAKE_C_CL_SHOWINCLUDES_PREFIX "${_gm_utf8_zh_prefix}")
+        set(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX "${_gm_utf8_zh_prefix}")
+    endif()
+endif()
+
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OPTIONAL_COMPONENTS LinguistTools)
 
 # Work around QTBUG-137687: Qt <= 6.8.3 references legacy -framework AGL via WrapOpenGL::WrapOpenGL,

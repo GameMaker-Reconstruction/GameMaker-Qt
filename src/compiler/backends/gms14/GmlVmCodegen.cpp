@@ -521,6 +521,16 @@ private:
             }
             break;
         case ExprKind::Call: {
+            if (m_symbols.stubbedExtensionFuncNames.find(e->text) != m_symbols.stubbedExtensionFuncNames.end()) {
+                // Extension function excluded by CopyToMask for the current target platform:
+                // evaluate arguments for side effects, discard them, and yield 0.0 (no-op stub).
+                for (const ExprNode* arg : e->args) {
+                    emitExpr(arg);
+                    m_stream.emitU32(encodeInst1(VmOp::PopNull, popType()));
+                }
+                emitPushNumber(0.0, 0, false, false);
+                break;
+            }
             // GMS 1.4 pushes arguments in REVERSE order, each converted to Variable
             for (int i = static_cast<int>(e->args.size()) - 1; i >= 0; --i) {
                 emitExpr(e->args[i]);

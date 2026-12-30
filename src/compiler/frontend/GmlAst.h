@@ -158,6 +158,11 @@ struct CompileSymbolTable {
     // Known script names & extension function names (for optional diagnostics)
     std::unordered_set<std::string> scriptNames;
     std::unordered_set<std::string> extensionFuncNames;
+
+    // Extension functions present in the project but excluded by CopyToMask for the current target
+    // (e.g. Windows-only DLL extensions like GMSched when building for Linux/macOS).
+    // Compiled as argument-evaluating no-op stubs returning 0.0 instead of emitting unresolved FUNC calls.
+    std::unordered_set<std::string> stubbedExtensionFuncNames;
 };
 
 } // namespace gmide::compiler

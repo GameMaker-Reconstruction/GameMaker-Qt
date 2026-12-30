@@ -2,6 +2,7 @@
 #include "skin/SkinManager.h"
 
 #include <QCheckBox>
+#include <QCursor>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QHBoxLayout>
@@ -17,6 +18,7 @@
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSet>
+#include <QStyleOptionViewItem>
 #include <QStyledItemDelegate>
 #include <QTreeWidget>
 #include <QUrl>
@@ -189,6 +191,123 @@ public:
     std::function<bool(QKeyEvent*)> onShortcutKey;
 
 protected:
+    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
+        if (SkinManager::instance().isDarkSkin() || !index.isValid() || !model()) {
+            QTreeWidget::drawBranches(painter, rect, index);
+            return;
+        }
+
+        const int indent = indentation();
+        if (indent <= 0 || rect.width() <= 0) {
+            return;
+        }
+
+        auto hasNextVisibleSibling = [this](const QModelIndex& idx) -> bool {
+            const QModelIndex p = idx.parent();
+            const int rows = model()->rowCount(p);
+            for (int r = idx.row() + 1; r < rows; ++r) {
+                if (!isRowHidden(r, p)) return true;
+            }
+            return false;
+        };
+        auto hasPrevVisibleSibling = [this](const QModelIndex& idx) -> bool {
+            const QModelIndex p = idx.parent();
+            for (int r = idx.row() - 1; r >= 0; --r) {
+                if (!isRowHidden(r, p)) return true;
+            }
+            return false;
+        };
+        auto hasVisibleChildren = [this](const QModelIndex& idx) -> bool {
+            const int rows = model()->rowCount(idx);
+            for (int r = 0; r < rows; ++r) {
+                if (!isRowHidden(r, idx)) return true;
+            }
+            return false;
+        };
+
+        // Build ancestor chain: chain[0] = index (rightmost branch cell), chain.last() = top-level root
+        QVector<QModelIndex> chain;
+        for (QModelIndex cur = index; cur.isValid(); cur = cur.parent()) {
+            chain.append(cur);
+        }
+
+        const QColor dotColor(109, 109, 109); // Authentic Win32 COLOR_GRAYTEXT dotted branch color
+        const int vOff = verticalOffset();
+        int midY = rect.top() + rect.height() / 2;
+        // Keep vertical dot parity aligned with midY so every horizontal branch intersects
+        // an existing vertical dot (never lands between two dots to form a 3px solid bar).
+        const int gridParity = (rect.height() % 2 == 0) ? ((midY + vOff) & 1) : 1;
+        if (((midY + vOff) & 1) != gridParity) {
+            midY = (midY > rect.top()) ? (midY - 1) : (midY + 1);
+        }
+
+        auto drawDottedVLine = [&](int x, int y0, int y1) {
+            if (y1 < y0) return;
+            // Align parity with viewport scroll offset so vertical dots stay seamless across rows
+            int y = y0;
+            if (((y + vOff) & 1) != gridParity) {
+                ++y;
+            }
+            for (; y <= y1; y += 2) {
+                painter->fillRect(x, y, 1, 1, dotColor);
+            }
+        };
+        auto drawDottedHLine = [&](int x0, int x1, int y) {
+            if (x1 < x0) return;
+            for (int x = x0; x <= x1; x += 2) {
+                painter->fillRect(x, y, 1, 1, dotColor);
+            }
+        };
+
+        painter->save();
+
+        // 1. Ancestor continuation trunks (left of item's own branch column)
+        int colRight = rect.right();
+        for (int level = 1; level < chain.size(); ++level) {
+            colRight -= indent;
+            const int colLeft = colRight - indent + 1;
+            if (colRight < rect.left()) break;
+            if (hasNextVisibleSibling(chain[level])) {
+                const int midX = colLeft + indent / 2;
+                drawDottedVLine(midX, rect.top(), rect.bottom());
+            }
+        }
+
+        // 2. Item's own branch column (rightmost cell)
+        const int itemColRight = rect.right();
+        const int itemColLeft = itemColRight - indent + 1;
+        const int itemMidX = itemColLeft + indent / 2;
+        const bool isRootFirst = !index.parent().isValid() && !hasPrevVisibleSibling(index);
+        const bool hasNext = hasNextVisibleSibling(index);
+        const bool hasKids = hasVisibleChildren(index);
+
+        const int vTop = isRootFirst ? midY : rect.top();
+        const int vBottom = hasNext ? rect.bottom() : midY;
+        drawDottedVLine(itemMidX, vTop, vBottom);
+        drawDottedHLine(itemMidX, itemColRight, midY);
+
+        // 3. Draw native chevron expander centered over a clean white clearing box
+        if (hasKids) {
+            const QColor bg = palette().color(QPalette::Base);
+            painter->fillRect(QRect(itemMidX - 5, midY - 5, 11, 11), bg);
+
+            QStyleOptionViewItem opt;
+            initViewItemOption(&opt);
+            opt.rect = QRect(itemColLeft, rect.top(), indent, rect.height());
+            opt.state = QStyle::State_Enabled | QStyle::State_Children;
+            if (isExpanded(index)) {
+                opt.state |= QStyle::State_Open;
+            }
+            const QPoint localCursor = viewport()->mapFromGlobal(QCursor::pos());
+            if (opt.rect.contains(localCursor)) {
+                opt.state |= QStyle::State_MouseOver;
+            }
+            style()->drawPrimitive(QStyle::PE_IndicatorBranch, &opt, painter, this);
+        }
+
+        painter->restore();
+    }
+
     void keyPressEvent(QKeyEvent* event) override {
         if (onShortcutKey && onShortcutKey(event)) {
             return;

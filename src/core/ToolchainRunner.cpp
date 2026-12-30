@@ -153,30 +153,12 @@ QString ToolchainRunner::resolveBuiltInCompiler() {
     return {};
 }
 
-QString ToolchainRunner::resolveGmsCompiler(const AppSettings& settings) {
-    if (settings.useBuiltInGmsCompiler) {
-        const QString builtIn = resolveBuiltInCompiler();
-        if (!builtIn.isEmpty()) {
-            return builtIn;
-        }
-    }
-    const QString configured = settings.gmsAssetCompilerPath.trimmed();
-    if (!configured.isEmpty() && QFileInfo::exists(configured)) {
-        return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
-    }
-    return {};
-}
-
 QString ToolchainRunner::resolveGmsRunner(const AppSettings& settings, const QString& compilerPath) {
     const QString configured = settings.gmsRunnerPath.trimmed();
     if (!configured.isEmpty() && QFileInfo::exists(configured)) {
         return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
     }
     QStringList searchDirs;
-    const QString extCompiler = settings.gmsAssetCompilerPath.trimmed();
-    if (!extCompiler.isEmpty()) {
-        searchDirs << QFileInfo(extCompiler).absolutePath();
-    }
     if (!compilerPath.isEmpty()) {
         searchDirs << QFileInfo(compilerPath).absolutePath();
     }
@@ -204,9 +186,9 @@ QString ToolchainRunner::resolveGmsDebugger(const AppSettings& settings, const Q
         return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
     }
     QStringList searchDirs;
-    const QString extCompiler = settings.gmsAssetCompilerPath.trimmed();
-    if (!extCompiler.isEmpty()) {
-        searchDirs << QFileInfo(extCompiler).absolutePath();
+    const QString runner = settings.gmsRunnerPath.trimmed();
+    if (!runner.isEmpty()) {
+        searchDirs << QFileInfo(runner).absolutePath();
     }
     if (!compilerPath.isEmpty()) {
         searchDirs << QFileInfo(compilerPath).absolutePath();
@@ -229,57 +211,19 @@ QString ToolchainRunner::resolveGmsDebugger(const AppSettings& settings, const Q
     return {};
 }
 
-QString ToolchainRunner::resolveGm8RunnerDataPath(ProjectDialect dialect, const AppSettings& settings) {
-    auto tryPath = [](const QString& raw) -> QString {
-        const QString p = raw.trimmed();
-        if (p.isEmpty()) return {};
-        const QFileInfo fi(p);
-        if (fi.isFile() && fi.fileName().compare(QStringLiteral("rundata"), Qt::CaseInsensitive) == 0) {
-            return QDir::toNativeSeparators(fi.absoluteFilePath());
-        }
-        const QDir dir = fi.isDir() ? QDir(fi.absoluteFilePath()) : fi.dir();
-        const QString rd = dir.filePath(QStringLiteral("rundata"));
-        if (QFileInfo::exists(rd) && QFileInfo::exists(dir.filePath(QStringLiteral("dxdata")))) {
-            return QDir::toNativeSeparators(QFileInfo(rd).absoluteFilePath());
-        }
+QString ToolchainRunner::resolveGm8RunnerDataPath(const AppSettings& settings) {
+    const QString p = settings.gm8RunnerPath.trimmed();
+    if (p.isEmpty()) {
         return {};
-    };
-
-    if (const QString r = tryPath(settings.gm8RunnerPath); !r.isEmpty()) return r;
-    if (dialect == ProjectDialect::GM82) {
-        if (const QString r = tryPath(settings.gm82CompilerPath); !r.isEmpty()) return r;
-        if (const QString r = tryPath(settings.gm8CompilerPath); !r.isEmpty()) return r;
-    } else {
-        if (const QString r = tryPath(settings.gm8CompilerPath); !r.isEmpty()) return r;
-        if (const QString r = tryPath(settings.gm82CompilerPath); !r.isEmpty()) return r;
     }
-    return {};
-}
-
-QString ToolchainRunner::resolveGm8Compiler(ProjectDialect dialect, const AppSettings& settings) {
-    if (settings.useBuiltInGm8Compiler) {
-        const QString builtIn = resolveBuiltInCompiler();
-        if (!builtIn.isEmpty()) {
-            return builtIn;
-        }
+    const QFileInfo fi(p);
+    if (fi.isFile() && fi.fileName().compare(QStringLiteral("rundata"), Qt::CaseInsensitive) == 0) {
+        return QDir::toNativeSeparators(fi.absoluteFilePath());
     }
-    const QString gm82 = settings.gm82CompilerPath.trimmed();
-    const QString gm8 = settings.gm8CompilerPath.trimmed();
-    if (dialect == ProjectDialect::GM82) {
-        if (!gm82.isEmpty() && QFileInfo::exists(gm82)) {
-            return QDir::toNativeSeparators(QFileInfo(gm82).absoluteFilePath());
-        }
-        if (!gm8.isEmpty() && QFileInfo::exists(gm8)) {
-            return QDir::toNativeSeparators(QFileInfo(gm8).absoluteFilePath());
-        }
-    } else {
-        if (!gm8.isEmpty() && QFileInfo::exists(gm8)) {
-            return QDir::toNativeSeparators(QFileInfo(gm8).absoluteFilePath());
-        }
-        // GM 8.2's GameMaker.exe --build natively compiles .gmk and .gm81 projects as well
-        if (!gm82.isEmpty() && QFileInfo::exists(gm82)) {
-            return QDir::toNativeSeparators(QFileInfo(gm82).absoluteFilePath());
-        }
+    const QDir dir = fi.isDir() ? QDir(fi.absoluteFilePath()) : fi.dir();
+    const QString rd = dir.filePath(QStringLiteral("rundata"));
+    if (QFileInfo::exists(rd) && QFileInfo::exists(dir.filePath(QStringLiteral("dxdata")))) {
+        return QDir::toNativeSeparators(QFileInfo(rd).absoluteFilePath());
     }
     return {};
 }
@@ -383,13 +327,11 @@ bool ToolchainRunner::start(const BuildRequest& request) {
 }
 
 void ToolchainRunner::startGmsBuild() {
-    m_resolvedCompiler = resolveGmsCompiler(m_activeRequest.settings);
+    m_resolvedCompiler = resolveBuiltInCompiler();
     if (m_resolvedCompiler.isEmpty()) {
-        const QString msg = tr("GMS 1.4 Asset Compiler (GMAssetCompiler) is not configured or cannot be found. "
-                               "Configure it under File -> Preferences -> GMS 1.4 Toolchain.");
+        const QString msg = tr("Built-in compiler (gm-compiler) was not found next to the IDE executable.");
         emit outputLine(msg);
-        emit statusChanged(tr("Toolchain Not Configured"));
-        emit toolchainMissing(ProjectDialect::GMS14, msg);
+        emit statusChanged(tr("Compiler Missing"));
         emit finished(false, -1, msg);
         return;
     }
@@ -443,19 +385,13 @@ void ToolchainRunner::startGmsBuild() {
 }
 
 void ToolchainRunner::startGm8Build() {
-    m_resolvedCompiler = resolveGm8Compiler(m_activeRequest.dialect, m_activeRequest.settings);
+    m_resolvedCompiler = resolveBuiltInCompiler();
     m_resolvedRunner = m_activeRequest.settings.gm8RunnerPath.trimmed();
 
     if (m_resolvedCompiler.isEmpty()) {
-        const QString label = (m_activeRequest.dialect == ProjectDialect::GM82)
-                                  ? tr("GM 8.2 Compiler")
-                                  : tr("GM 8.0 / 8.1 Compiler / IDE");
-        const QString msg = tr("%1 is not configured or cannot be found. "
-                               "Configure it under File -> Preferences -> GM 8.x Toolchain.")
-                                .arg(label);
+        const QString msg = tr("Built-in compiler (gm-compiler) was not found next to the IDE executable.");
         emit outputLine(msg);
-        emit statusChanged(tr("Toolchain Not Configured"));
-        emit toolchainMissing(m_activeRequest.dialect, msg);
+        emit statusChanged(tr("Compiler Missing"));
         emit finished(false, -1, msg);
         return;
     }
@@ -473,76 +409,38 @@ void ToolchainRunner::startGm8Build() {
                            ? QDir(m_buildTempDir).filePath(gameName + QStringLiteral(".exe"))
                            : m_activeRequest.outputTargetPath;
     QDir().mkpath(m_buildTempDir);
+    QDir().mkpath(QFileInfo(m_buildOutputDir).absolutePath());
+    QDir().mkpath(m_buildCacheDir);
 
-    const QString modeStr = (m_activeRequest.mode == BuildMode::Debug)
-                                ? QStringLiteral("debug")
-                                : (m_activeRequest.mode == BuildMode::CreateExecutable
-                                       ? QStringLiteral("build")
-                                       : QStringLiteral("run"));
-
-    const bool isBuiltInGm8 =
-        m_activeRequest.settings.useBuiltInGm8Compiler &&
-        QFileInfo(m_resolvedCompiler).fileName().startsWith(QStringLiteral("gm-compiler"), Qt::CaseInsensitive);
-    const bool isGm82Cli = !isBuiltInGm8 &&
-                           QFileInfo::exists(QFileInfo(m_resolvedCompiler).dir().filePath(QStringLiteral("gm82save.dll")));
-    if ((isBuiltInGm8 || isGm82Cli) && QFile::exists(m_buildOutputDir)) {
+    if (QFile::exists(m_buildOutputDir)) {
         QFile::remove(m_buildOutputDir);
     }
 
     const QString rawExtra = m_activeRequest.settings.gm8ExtraCompilerArgs.trimmed();
     QStringList args;
-    bool hasProjectPlaceholder = false;
-    if (isBuiltInGm8) {
-        QDir().mkpath(QFileInfo(m_buildOutputDir).absolutePath());
-        QDir().mkpath(m_buildCacheDir);
-        args << QStringLiteral("/o=%1").arg(QDir::toNativeSeparators(m_buildOutputDir))
-             << QStringLiteral("/gn=%1").arg(gameName)
-             << QStringLiteral("/cd=%1").arg(QDir::toNativeSeparators(m_buildCacheDir))
-             << QStringLiteral("/j=%1").arg(qBound(1, m_activeRequest.settings.maxParallelJobs, 32))
-             << QStringLiteral("/enc=%1").arg(m_activeRequest.settings.gmkLegacyEncoding);
-        const QString rdPath = resolveGm8RunnerDataPath(m_activeRequest.dialect, m_activeRequest.settings);
-        if (!rdPath.isEmpty()) {
-            args << QStringLiteral("/rd=%1").arg(rdPath);
-        }
-        if (m_activeRequest.settings.verboseCompileCommands) {
-            args << QStringLiteral("/v");
-        }
-        if (m_activeRequest.mode == BuildMode::Debug) {
-            args << QStringLiteral("/dbg");
-        }
-        if (m_activeRequest.settings.neverLaunchFullscreen &&
-            (m_activeRequest.mode == BuildMode::Run || m_activeRequest.mode == BuildMode::Debug)) {
-            args << QStringLiteral("/nofs");
-        }
-        if (!rawExtra.isEmpty()) {
-            args << splitCommandArgs(rawExtra);
-        }
-        args << QDir::toNativeSeparators(m_activeRequest.projectPath);
-    } else if (!rawExtra.isEmpty()) {
-        for (QString tok : splitCommandArgs(rawExtra)) {
-            if (tok.contains(QStringLiteral("{project}"))) {
-                hasProjectPlaceholder = true;
-            }
-            tok.replace(QStringLiteral("{project}"), QDir::toNativeSeparators(m_activeRequest.projectPath));
-            tok.replace(QStringLiteral("{output}"), QDir::toNativeSeparators(m_buildOutputDir));
-            tok.replace(QStringLiteral("{runner}"), QDir::toNativeSeparators(m_resolvedRunner));
-            tok.replace(QStringLiteral("{temp}"), QDir::toNativeSeparators(m_buildTempDir));
-            tok.replace(QStringLiteral("{cache}"), QDir::toNativeSeparators(m_buildCacheDir));
-            tok.replace(QStringLiteral("{mode}"), modeStr);
-            args.append(tok);
-        }
-        if (!hasProjectPlaceholder) {
-            args.append(QDir::toNativeSeparators(m_activeRequest.projectPath));
-        }
-    } else if (isGm82Cli) {
-        // Official GM 8.2 CLI: GameMaker.exe <project> --build <output.exe>
-        QDir().mkpath(QFileInfo(m_buildOutputDir).absolutePath());
-        args << QDir::toNativeSeparators(m_activeRequest.projectPath)
-             << QStringLiteral("--build")
-             << QDir::toNativeSeparators(m_buildOutputDir);
-    } else {
-        args.append(QDir::toNativeSeparators(m_activeRequest.projectPath));
+    args << QStringLiteral("/o=%1").arg(QDir::toNativeSeparators(m_buildOutputDir))
+         << QStringLiteral("/gn=%1").arg(gameName)
+         << QStringLiteral("/cd=%1").arg(QDir::toNativeSeparators(m_buildCacheDir))
+         << QStringLiteral("/j=%1").arg(qBound(1, m_activeRequest.settings.maxParallelJobs, 32))
+         << QStringLiteral("/enc=%1").arg(m_activeRequest.settings.gmkLegacyEncoding);
+    const QString rdPath = resolveGm8RunnerDataPath(m_activeRequest.settings);
+    if (!rdPath.isEmpty()) {
+        args << QStringLiteral("/rd=%1").arg(rdPath);
     }
+    if (m_activeRequest.settings.verboseCompileCommands) {
+        args << QStringLiteral("/v");
+    }
+    if (m_activeRequest.mode == BuildMode::Debug) {
+        args << QStringLiteral("/dbg");
+    }
+    if (m_activeRequest.settings.neverLaunchFullscreen &&
+        (m_activeRequest.mode == BuildMode::Run || m_activeRequest.mode == BuildMode::Debug)) {
+        args << QStringLiteral("/nofs");
+    }
+    if (!rawExtra.isEmpty()) {
+        args << splitCommandArgs(rawExtra);
+    }
+    args << QDir::toNativeSeparators(m_activeRequest.projectPath);
 
     if (m_activeRequest.settings.showCommandsInCompile) {
         emit outputLine(formatCommandLine(m_resolvedCompiler, args));
@@ -550,9 +448,7 @@ void ToolchainRunner::startGm8Build() {
 
     m_stage = Stage::Compiling;
     emit busyChanged(true);
-    emit statusChanged(isBuiltInGm8 || isGm82Cli || m_activeRequest.mode == BuildMode::CreateExecutable
-                           ? tr("Compiling...")
-                           : tr("Running..."));
+    emit statusChanged(tr("Compiling..."));
 
     m_compilerProc = new QProcess(this);
     m_compilerProc->setWorkingDirectory(QFileInfo(m_activeRequest.projectPath).absolutePath());
@@ -614,20 +510,10 @@ void ToolchainRunner::onCompilerFinished(int exitCode, QProcess::ExitStatus exit
             return;
         }
 
-        // Run / Debug: launch built standalone executable (or external runner wrapper if configured)
+        // Run / Debug: launch built standalone GM 8.x executable directly
         if (builtExeExists) {
-            QString execProgram = m_buildOutputDir;
-            QStringList runArgs;
-            const bool runnerIsExe =
-                !m_resolvedRunner.isEmpty() && QFileInfo::exists(m_resolvedRunner) &&
-                QFileInfo(m_resolvedRunner).fileName().compare(QStringLiteral("rundata"), Qt::CaseInsensitive) != 0 &&
-                !QFileInfo(m_resolvedRunner).isDir();
-            if (runnerIsExe) {
-                execProgram = m_resolvedRunner;
-                runArgs << QDir::toNativeSeparators(m_buildOutputDir);
-            } else if (m_activeRequest.mode == BuildMode::Debug && !m_activeRequest.settings.useBuiltInGm8Compiler) {
-                runArgs << QStringLiteral("--YYTrace");
-            }
+            const QString execProgram = m_buildOutputDir;
+            const QStringList runArgs;
             if (m_activeRequest.settings.showCommandsInCompile) {
                 emit outputLine(formatCommandLine(execProgram, runArgs));
             }
@@ -688,7 +574,7 @@ void ToolchainRunner::launchGmsRunner() {
 
     if (m_resolvedRunner.isEmpty() || !QFileInfo::exists(m_resolvedRunner)) {
         const QString msg = tr("GMS Runner executable (Runner.exe) was not found. "
-                               "Configure it under File -> Preferences -> GMS 1.4 Toolchain.");
+                               "Configure it under File -> Preferences -> Runtime.");
         emit outputLine(msg);
         emit statusChanged(tr("Runner Missing"));
         emit toolchainMissing(ProjectDialect::GMS14, msg);

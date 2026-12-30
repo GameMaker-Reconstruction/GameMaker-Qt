@@ -15,8 +15,7 @@ class QTabWidget;
 namespace gmide {
 
 // Exact 1:1 recreation of GMS TPreferencesForm (611x448 client) with General,
-// Forms, Scripts and Code, Editors, Web Server, and separate GM 8.x / GMS 1.4
-// External Toolchain tabs.
+// Forms, Scripts and Code, Editors, Web Server, and Runtime tabs.
 class PreferencesDialog : public VclDialog {
     Q_OBJECT
 public:
@@ -44,8 +43,7 @@ private:
     QWidget* createScriptsAndCodeTab();
     QWidget* createEditorsTab();
     QWidget* createWebServerTab();
-    QWidget* createGmsToolchainTab();
-    QWidget* createGm8ToolchainTab();
+    QWidget* createRuntimeTab();
 
     void populateFromSettings();
     void collectIntoSettings();
@@ -151,21 +149,11 @@ private:
     QLineEdit* m_webPortToEdit = nullptr;
     QPlainTextEdit* m_webAllowedIpsEdit = nullptr;
 
-    // GMS 1.4 Toolchain tab widgets
-    QCheckBox* m_useBuiltInGmsCompiler = nullptr;
-    QLineEdit* m_gmsCompilerEdit = nullptr;
-    QPushButton* m_gmsCompilerBrowseBtn = nullptr;
+    // Runtime tab widgets (built-in gm-compiler options + GMS 1.4 / GM 8.x runners)
     QLineEdit* m_gmsRunnerEdit = nullptr;
     QLineEdit* m_gmsDebuggerEdit = nullptr;
     QLineEdit* m_gmsExtraArgsEdit = nullptr;
-
-    // GM 8.x Toolchain tab widgets
-    QCheckBox* m_useBuiltInGm8Compiler = nullptr;
-    QLineEdit* m_gm8CompilerEdit = nullptr;
-    QPushButton* m_gm8CompilerBrowseBtn = nullptr;
     QLineEdit* m_gm8RunnerEdit = nullptr;
-    QLineEdit* m_gm82CompilerEdit = nullptr;
-    QPushButton* m_gm82CompilerBrowseBtn = nullptr;
     QLineEdit* m_gm8ExtraArgsEdit = nullptr;
     QComboBox* m_gmkEncodingCombo = nullptr;
 };

@@ -24,17 +24,6 @@ void AppSettings::applyDefaultPaths() {
     if (homeDirectory.isEmpty()) {
         homeDirectory = QDir::toNativeSeparators(QDir(gmDocs).filePath(QStringLiteral("Projects")));
     }
-#ifdef Q_OS_WIN
-    if (gm82CompilerPath.isEmpty()) {
-        const QString roaming = qEnvironmentVariable("APPDATA");
-        if (!roaming.isEmpty()) {
-            const QString cand = QDir(roaming).filePath(QStringLiteral("GameMaker8.2/GameMaker.exe"));
-            if (QFileInfo::exists(cand)) {
-                gm82CompilerPath = QDir::toNativeSeparators(cand);
-            }
-        }
-    }
-#endif
 }
 
 AppSettings AppSettings::load() {
@@ -131,18 +120,13 @@ AppSettings AppSettings::load() {
     s.endGroup();
 
     s.beginGroup(QStringLiteral("ToolchainGMS14"));
-    cfg.useBuiltInGmsCompiler = s.value(QStringLiteral("UseBuiltInCompiler"), cfg.useBuiltInGmsCompiler).toBool();
-    cfg.gmsAssetCompilerPath = s.value(QStringLiteral("AssetCompilerPath")).toString();
     cfg.gmsRunnerPath = s.value(QStringLiteral("RunnerPath")).toString();
     cfg.gmsDebuggerPath = s.value(QStringLiteral("DebuggerPath")).toString();
     cfg.gmsExtraCompilerArgs = s.value(QStringLiteral("ExtraCompilerArgs")).toString();
     s.endGroup();
 
     s.beginGroup(QStringLiteral("ToolchainGM8"));
-    cfg.useBuiltInGm8Compiler = s.value(QStringLiteral("UseBuiltInCompiler"), cfg.useBuiltInGm8Compiler).toBool();
-    cfg.gm8CompilerPath = s.value(QStringLiteral("CompilerPath")).toString();
     cfg.gm8RunnerPath = s.value(QStringLiteral("RunnerPath")).toString();
-    cfg.gm82CompilerPath = s.value(QStringLiteral("Gm82CompilerPath")).toString();
     cfg.gm8ExtraCompilerArgs = s.value(QStringLiteral("ExtraCompilerArgs")).toString();
     cfg.gmkLegacyEncoding = s.value(QStringLiteral("GmkLegacyEncoding"), cfg.gmkLegacyEncoding).toString();
     s.endGroup();
@@ -248,18 +232,13 @@ void AppSettings::save() const {
     s.endGroup();
 
     s.beginGroup(QStringLiteral("ToolchainGMS14"));
-    s.setValue(QStringLiteral("UseBuiltInCompiler"), useBuiltInGmsCompiler);
-    s.setValue(QStringLiteral("AssetCompilerPath"), gmsAssetCompilerPath);
     s.setValue(QStringLiteral("RunnerPath"), gmsRunnerPath);
     s.setValue(QStringLiteral("DebuggerPath"), gmsDebuggerPath);
     s.setValue(QStringLiteral("ExtraCompilerArgs"), gmsExtraCompilerArgs);
     s.endGroup();
 
     s.beginGroup(QStringLiteral("ToolchainGM8"));
-    s.setValue(QStringLiteral("UseBuiltInCompiler"), useBuiltInGm8Compiler);
-    s.setValue(QStringLiteral("CompilerPath"), gm8CompilerPath);
     s.setValue(QStringLiteral("RunnerPath"), gm8RunnerPath);
-    s.setValue(QStringLiteral("Gm82CompilerPath"), gm82CompilerPath);
     s.setValue(QStringLiteral("ExtraCompilerArgs"), gm8ExtraCompilerArgs);
     s.setValue(QStringLiteral("GmkLegacyEncoding"), gmkLegacyEncoding);
     s.endGroup();

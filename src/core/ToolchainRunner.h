@@ -32,9 +32,8 @@ struct BuildRequest {
     AppSettings settings;
 };
 
-// Cross-platform external compiler & runner orchestrator for GMS 1.4 and GM 8.0/8.1/8.2.
-// Phase 1 invokes the user-configured original/external toolchains via QProcess, streaming
-// stdout/stderr live into CompileForm and managing compiler -> runner/debugger lifecycles.
+// Cross-platform built-in compiler (gm-compiler) & runtime orchestrator for GMS 1.4 and GM 8.0/8.1/8.2.
+// Streams compiler/runner stdout & stderr live into CompileForm and manages compile -> run/debug lifecycles.
 class ToolchainRunner : public QObject {
     Q_OBJECT
 public:
@@ -48,13 +47,11 @@ public:
     void stop();
     bool cleanCache(const BuildRequest& request);
 
-    // Toolchain path & argument helpers
+    // Built-in compiler & runtime path / argument helpers
     static QString resolveBuiltInCompiler();
-    static QString resolveGmsCompiler(const AppSettings& settings);
     static QString resolveGmsRunner(const AppSettings& settings, const QString& compilerPath);
     static QString resolveGmsDebugger(const AppSettings& settings, const QString& compilerPath);
-    static QString resolveGm8Compiler(ProjectDialect dialect, const AppSettings& settings);
-    static QString resolveGm8RunnerDataPath(ProjectDialect dialect, const AppSettings& settings);
+    static QString resolveGm8RunnerDataPath(const AppSettings& settings);
     static QString sanitizeGameName(const QString& rawName);
     static QStringList splitCommandArgs(const QString& raw);
     static QStringList buildGmsCompilerArgs(const BuildRequest& req,

@@ -98,15 +98,15 @@ MainWindow::MainWindow(const AppSettings& settings, QWidget* parent)
             m_compileForm->setUserVisible(false);
         }
     });
-    connect(m_toolchain, &ToolchainRunner::toolchainMissing, this, [this](ProjectDialect dialect, const QString& detail) {
+    connect(m_toolchain, &ToolchainRunner::toolchainMissing, this, [this](ProjectDialect /*dialect*/, const QString& detail) {
         const auto reply = VclMessageBox::question(
             this,
-            tr("External Toolchain Not Configured"),
+            tr("Runtime Not Configured"),
             tr("%1\n\nWould you like to open Preferences to configure it now?").arg(detail),
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::Yes);
         if (reply == QMessageBox::Yes) {
-            onPreferences(dialect == ProjectDialect::GMS14 ? 5 : 6);
+            onPreferences(5);
         }
     });
     updateToolchainActionStates();
@@ -157,7 +157,6 @@ void MainWindow::buildCentralWorkspace() {
     m_workspace->setBackground(QBrush(SkinManager::instance().colors().mdiBackground));
 
     m_compileForm = new CompileForm(m_rightSplitter, this, m_rightSplitter);
-    m_compileForm->appendCompileLine(tr("GameMaker-Qt IDE ready."));
 
     m_rightSplitter->addWidget(m_workspace);
     m_rightSplitter->addWidget(m_compileForm);

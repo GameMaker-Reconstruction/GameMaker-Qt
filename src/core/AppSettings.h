@@ -94,17 +94,12 @@ struct AppSettings {
     int webServerPortTo = 51299;
     QString webAllowedIps = QStringLiteral("127.0.0.1/8");
 
-    // --- External Toolchains (GM 8.x and GMS 1.4 configured separately) ---
-    bool useBuiltInGmsCompiler = true;
-    QString gmsAssetCompilerPath;
+    // --- Runtime & Built-In Compiler Options (GMS 1.4 and GM 8.x) ---
     QString gmsRunnerPath;
     QString gmsDebuggerPath;
     QString gmsExtraCompilerArgs;
 
-    bool useBuiltInGm8Compiler = true;
-    QString gm8CompilerPath;
     QString gm8RunnerPath;
-    QString gm82CompilerPath;
     QString gm8ExtraCompilerArgs;
     QString gmkLegacyEncoding = QStringLiteral("System");
 

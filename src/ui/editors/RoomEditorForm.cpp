@@ -882,7 +882,7 @@ private:
 class RoomEditorForm::ObjectPreviewWidget : public QWidget {
 public:
     explicit ObjectPreviewWidget(QWidget* parent = nullptr) : QWidget(parent) {
-        setFixedSize(212, 122);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
 
     void setPixmap(const QPixmap& pm) {
@@ -890,7 +890,20 @@ public:
         update();
     }
 
+    void setClickHandler(std::function<void()> cb) {
+        m_onClick = std::move(cb);
+    }
+
 protected:
+    void mousePressEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && m_onClick) {
+            m_onClick();
+            e->accept();
+            return;
+        }
+        QWidget::mousePressEvent(e);
+    }
+
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         const bool dark = SkinManager::instance().isDarkSkin();
@@ -908,6 +921,7 @@ protected:
 
 private:
     QPixmap m_pm;
+    std::function<void()> m_onClick;
 };
 
 // ============================================================================
@@ -1581,6 +1595,37 @@ protected:
             p.restore();
         }
 
+        // 4.5. Placement ghost preview (objects tab / tiles tab)
+        if (m_hoverInside && !m_panning && !m_spaceDown && !m_draggingInstances && !m_draggingTile &&
+            m_scalingInstance < 0 && !m_scalingTile && !m_marqueeActive && !m_rightDeleting &&
+            !m_hoverResizeHandle) {
+            const int tabIdx = m_owner->activeTabIndex();
+            const QPoint ghostPos = snapRoomPoint(m_hoverRoomPos, m_altDown);
+            if (tabIdx == 0 && !m_owner->m_activeObjName.isEmpty() && m_owner->m_showObjects) {
+                const SpriteResource* sp = resolveObjectSprite(m_owner->m_project, m_owner->m_activeObjName);
+                p.save();
+                p.setOpacity(0.5);
+                if (sp && !sp->frames.isEmpty()) {
+                    p.drawImage(ghostPos.x() - sp->originX, ghostPos.y() - sp->originY, sp->frames.first());
+                } else if (m_owner->m_showNoSprite) {
+                    p.drawPixmap(ghostPos.x(), ghostPos.y(), noSpritePm);
+                }
+                p.restore();
+            } else if (tabIdx == 2 && !m_owner->m_activeTileset.isEmpty() &&
+                       m_owner->m_selectedTileRect.isValid() && m_owner->m_showTiles && m_owner->m_project) {
+                if (const BackgroundResource* bg = m_owner->m_project->backgrounds.findByName(m_owner->m_activeTileset);
+                    bg && !bg->image.isNull()) {
+                    const QImage slice = bg->image.copy(m_owner->m_selectedTileRect);
+                    if (!slice.isNull()) {
+                        p.save();
+                        p.setOpacity(0.5);
+                        p.drawImage(ghostPos.x(), ghostPos.y(), slice);
+                        p.restore();
+                    }
+                }
+            }
+        }
+
         // 5. Views overlay
         if (m_owner->m_showViews && m_owner->m_room.enableViews) {
             for (int i = 0; i < 8; ++i) {
@@ -1890,6 +1935,11 @@ protected:
         const bool alt = (ev->modifiers() & Qt::AltModifier) != 0;
         const bool shift = (ev->modifiers() & Qt::ShiftModifier) != 0;
         const bool onTilesTab = (m_owner->activeTabIndex() == 2);
+        const QPoint prevGhostPos = snapRoomPoint(m_hoverRoomPos, m_altDown);
+        const bool wasHovering = m_hoverInside;
+        m_hoverInside = true;
+        m_hoverRoomPos = rp;
+        m_altDown = alt;
 
         auto snapNearest = [&](const QPointF& pt) -> QPointF {
             if (alt) return pt;
@@ -2026,15 +2076,28 @@ protected:
         }
 
         // Update hover resize cursor when pointing at a selected corner handle
+        const bool prevResizeHover = m_hoverResizeHandle;
+        m_hoverResizeHandle = false;
         if (!m_draggingInstances && !m_draggingTile && !m_marqueeActive && !m_spaceDown) {
             int hInst = -1;
             int hCorner = -1;
             if (!onTilesTab && hitSelectedInstanceCorner(ev->position(), hInst, hCorner)) {
+                m_hoverResizeHandle = true;
                 setCursor(cursorForCorner(hCorner, m_owner->m_room.instances[hInst].rotation));
             } else if (onTilesTab && hitSelectedTileCorner(ev->position(), hCorner)) {
+                m_hoverResizeHandle = true;
                 setCursor(cursorForCorner(hCorner, 0.0));
             } else {
                 unsetCursor();
+            }
+        }
+
+        const QPoint curGhostPos = snapRoomPoint(rp, alt);
+        if (!wasHovering || curGhostPos != prevGhostPos || m_hoverResizeHandle != prevResizeHover) {
+            const int tabIdx = m_owner->activeTabIndex();
+            if ((tabIdx == 0 && !m_owner->m_activeObjName.isEmpty()) ||
+                (tabIdx == 2 && !m_owner->m_activeTileset.isEmpty())) {
+                update();
             }
         }
 
@@ -2095,6 +2158,16 @@ protected:
         m_paintingObjects = false;
         m_paintingTiles = false;
         m_rightDeleting = false;
+        update();
+    }
+
+    void leaveEvent(QEvent* ev) override {
+        if (m_hoverInside) {
+            m_hoverInside = false;
+            m_hoverResizeHandle = false;
+            update();
+        }
+        QWidget::leaveEvent(ev);
     }
 
     void wheelEvent(QWheelEvent* ev) override {
@@ -2118,13 +2191,19 @@ protected:
         }
         const int nextIdx = qBound(0, curIdx + (dy > 0 ? 1 : -1), nSteps - 1);
         m_owner->setZoomAround(kZoomSteps[nextIdx], cursor, roomPt);
+        m_hoverRoomPos = widgetToRoom(cursor);
         ev->accept();
     }
 
     void keyPressEvent(QKeyEvent* ev) override {
+        if (ev->key() == Qt::Key_Alt && !ev->isAutoRepeat()) {
+            m_altDown = true;
+            if (m_hoverInside) update();
+        }
         if (ev->key() == Qt::Key_Space && !ev->isAutoRepeat()) {
             m_spaceDown = true;
             setCursor(Qt::OpenHandCursor);
+            if (m_hoverInside) update();
             ev->accept();
             return;
         }
@@ -2137,9 +2216,14 @@ protected:
     }
 
     void keyReleaseEvent(QKeyEvent* ev) override {
+        if (ev->key() == Qt::Key_Alt && !ev->isAutoRepeat()) {
+            m_altDown = false;
+            if (m_hoverInside) update();
+        }
         if (ev->key() == Qt::Key_Space && !ev->isAutoRepeat()) {
             m_spaceDown = false;
             if (!m_panning) unsetCursor();
+            if (m_hoverInside) update();
             ev->accept();
             return;
         }
@@ -2148,6 +2232,10 @@ protected:
 
 private:
     RoomEditorForm* m_owner = nullptr;
+    bool m_hoverInside = false;
+    QPointF m_hoverRoomPos;
+    bool m_altDown = false;
+    bool m_hoverResizeHandle = false;
     bool m_spaceDown = false;
     bool m_panning = false;
     QPoint m_panLastGlobal;
@@ -2563,6 +2651,7 @@ void RoomEditorForm::buildObjectsTab(QWidget* page) {
     auto* pvLay = new QVBoxLayout(previewFrame);
     pvLay->setContentsMargins(1, 1, 1, 1);
     m_objPreview = new ObjectPreviewWidget(previewFrame);
+    m_objPreview->setClickHandler([this]() { onChooseActiveObject(); });
     pvLay->addWidget(m_objPreview);
 
     int panel3Top = 140;
@@ -3404,8 +3493,6 @@ void RoomEditorForm::refreshObjectTabInspector() {
     }
     if (const SpriteResource* sp = resolveObjectSprite(m_project, previewObj); sp && !sp->frames.isEmpty()) {
         m_objPreview->setPixmap(QPixmap::fromImage(sp->frames.first()));
-    } else if (!previewObj.isEmpty()) {
-        m_objPreview->setPixmap(loadDefaultNoSpritePixmap());
     } else {
         m_objPreview->setPixmap(QPixmap());
     }

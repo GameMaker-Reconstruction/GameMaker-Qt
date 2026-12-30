@@ -461,6 +461,7 @@ QByteArray loadGm8DefaultAssetBytes(const QString& relResourcePath) {
     const QString cwd = QDir::currentPath();
     const QStringList candidates = {
         QDir(appDir).filePath(QStringLiteral("resources/") + relResourcePath),
+        QDir(appDir).filePath(QStringLiteral("../Resources/resources/") + relResourcePath),
         QDir(appDir).filePath(QStringLiteral("../resources/") + relResourcePath),
         QDir(cwd).filePath(QStringLiteral("resources/") + relResourcePath),
     };

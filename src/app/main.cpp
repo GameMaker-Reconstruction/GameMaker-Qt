@@ -13,6 +13,7 @@ QString locateResourcesDirectory() {
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList candidates = {
         QDir(appDir).filePath(QStringLiteral("resources")),
+        QDir(appDir).filePath(QStringLiteral("../Resources/resources")),
         QDir(appDir).filePath(QStringLiteral("../resources")),
         QDir(appDir).filePath(QStringLiteral("../../resources")),
         QDir::current().filePath(QStringLiteral("resources")),

@@ -1,0 +1,7 @@
+# Preserve exact Unix line endings for shell scripts and GitHub workflows
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Never alter bytes or line endings inside bundled cross-platform runtimes (macOS Info.plist/CodeResources, etc.)
+runtime/** binary

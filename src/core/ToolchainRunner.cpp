@@ -204,6 +204,7 @@ QString ToolchainRunner::resolveGmsRunnerForTarget(const AppSettings& settings,
     const QString appDir = QCoreApplication::applicationDirPath();
     QStringList searchDirs;
     searchDirs << QDir(appDir).filePath(QStringLiteral("runtime/gms/%1").arg(plat));
+    searchDirs << QDir(appDir).filePath(QStringLiteral("../Resources/runtime/gms/%1").arg(plat));
     searchDirs << QDir(appDir).filePath(QStringLiteral("../runtime/gms/%1").arg(plat));
     searchDirs << QDir(QDir::currentPath()).filePath(QStringLiteral("runtime/gms/%1").arg(plat));
     if (isHostTarget) {

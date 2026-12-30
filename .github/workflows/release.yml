@@ -1,0 +1,177 @@
+name: Build & Release (Windows / Linux / macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      qt_version:
+        description: 'Qt6 version to install via install-qt-action'
+        required: false
+        default: '6.8.3'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: ${{ inputs.qt_version || '6.8.3' }}
+
+jobs:
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install minimal Qt6 (qtbase + qttools)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          archives: 'qtbase qttools'
+          cache: true
+
+      - name: Build LTCG release & package minimal .7z
+        shell: pwsh
+        run: |
+          ./scripts/package_release.ps1 -QtPrefix "$env:Qt6_DIR"
+
+      - name: Smoke-test packaged gm-compiler
+        shell: pwsh
+        run: |
+          ./dist/GameMaker-Qt/gm-compiler.exe --help
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameMaker-Qt-win64
+          path: dist/GameMaker-Qt-win64.7z
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux (x86_64 Portable)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build & XCB packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build patchelf xz-utils \
+            libgl1-mesa-dev libegl1 \
+            libxkbcommon-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libxcb-xkb1 libxcb-xfixes0
+
+      - name: Install minimal Qt6 (qtbase + icu)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          archives: 'qtbase icu'
+          cache: true
+
+      - name: Build LTO release & package minimal .tar.xz
+        run: |
+          chmod +x scripts/package_linux.sh
+          ./scripts/package_linux.sh --qt-dir "$Qt6_DIR"
+
+      - name: Smoke-test packaged gm-compiler (zero external LD_LIBRARY_PATH)
+        run: |
+          LD_LIBRARY_PATH="" ./dist/GameMaker-Qt-linux-x86_64/gm-compiler --help
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameMaker-Qt-linux-x86_64
+          path: dist/GameMaker-Qt-linux-x86_64.tar.xz
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Install minimal Qt6 (qtbase + qttools)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          arch: clang_64
+          archives: 'qtbase qttools'
+          cache: true
+
+      - name: Build LTO release & package thinned .dmg (${{ matrix.arch }})
+        run: |
+          chmod +x scripts/package_macos.sh
+          ./scripts/package_macos.sh --arch "${{ matrix.arch }}" --qt-dir "$Qt6_DIR"
+
+      - name: Verify architecture & smoke-test packaged gm-compiler
+        run: |
+          APP="dist/macos-${{ matrix.arch }}/GameMaker-Qt.app"
+          file "$APP/Contents/MacOS/GameMaker-Qt" "$APP/Contents/MacOS/gm-compiler"
+          lipo -archs "$APP/Contents/Frameworks/QtCore.framework/QtCore" | grep -qx "${{ matrix.arch }}"
+          if [[ "${{ matrix.arch }}" == "arm64" ]]; then
+            "$APP/Contents/MacOS/gm-compiler" --help
+          fi
+
+      - name: Upload macOS (${{ matrix.arch }}) artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameMaker-Qt-macos-${{ matrix.arch }}
+          path: dist/GameMaker-Qt-macos-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

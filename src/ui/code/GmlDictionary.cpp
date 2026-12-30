@@ -15,6 +15,7 @@ QString locateDataFile(const QString& fileName) {
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList candidates = {
         appDir + QStringLiteral("/resources/data/") + fileName,
+        appDir + QStringLiteral("/../Resources/resources/data/") + fileName,
         appDir + QStringLiteral("/../resources/data/") + fileName,
         QDir::currentPath() + QStringLiteral("/resources/data/") + fileName,
     };

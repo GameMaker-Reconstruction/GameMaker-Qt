@@ -132,6 +132,7 @@ QString findResourcesLibDir(const QString& sub) {
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList candidates = {
         appDir + QStringLiteral("/resources/lib/") + sub,
+        appDir + QStringLiteral("/../Resources/resources/lib/") + sub,
         appDir + QStringLiteral("/../resources/lib/") + sub,
         QDir::currentPath() + QStringLiteral("/resources/lib/") + sub,
     };

@@ -15,8 +15,14 @@ Set-Location $RepoRoot
 
 function Find-QtPrefix {
     param([string]$Explicit)
-    if ($Explicit -and (Test-Path (Join-Path $Explicit "bin\windeployqt.exe"))) {
-        return (Resolve-Path $Explicit).Path
+    if ($Explicit) {
+        if (Test-Path (Join-Path $Explicit "bin\windeployqt.exe")) {
+            return (Resolve-Path $Explicit).Path
+        }
+        $up3 = Join-Path $Explicit "..\..\.."
+        if (Test-Path (Join-Path $up3 "bin\windeployqt.exe")) {
+            return (Resolve-Path $up3).Path
+        }
     }
     $cmd = Get-Command windeployqt -ErrorAction SilentlyContinue
     if ($cmd) {

@@ -389,17 +389,28 @@ QString Gm8ExtensionManager::hostPlatformName() {
 #endif
 }
 
+static QString ideDataBaseDir() {
+    const QString appDir = QCoreApplication::applicationDirPath();
+#ifdef Q_OS_MACOS
+    const QString macRes = QDir::cleanPath(QDir(appDir).filePath(QStringLiteral("../Resources")));
+    if (QDir(macRes).exists(QStringLiteral("runtime")) || QDir(macRes).exists(QStringLiteral("resources"))) {
+        return macRes;
+    }
+#endif
+    return appDir;
+}
+
 QString Gm8ExtensionManager::ideExtensionsDir() {
-    return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("extensions")));
+    return QDir::cleanPath(QDir(ideDataBaseDir()).filePath(QStringLiteral("extensions")));
 }
 
 QString Gm8ExtensionManager::ideGm8RuntimeDir() {
-    return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("runtime/gm8/windows")));
+    return QDir::cleanPath(QDir(ideDataBaseDir()).filePath(QStringLiteral("runtime/gm8/windows")));
 }
 
 QString Gm8ExtensionManager::ideGmsRuntimeDir(const QString& platform) {
     const QString plat = platform.isEmpty() ? hostPlatformName() : platform;
-    return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath())
+    return QDir::cleanPath(QDir(ideDataBaseDir())
                                .filePath(QStringLiteral("runtime/gms/%1").arg(plat)));
 }
 

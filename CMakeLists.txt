@@ -14,7 +14,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets LinguistTools)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OPTIONAL_COMPONENTS LinguistTools)
 
 qt_standard_project_setup()
 
@@ -34,7 +34,9 @@ if(MSVC)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-ffunction-sections>
                         $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-fdata-sections>)
-    if(NOT APPLE)
+    if(APPLE)
+        add_link_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
+    else()
         add_link_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,--gc-sections>)
     endif()
     if(GMIDE_ENABLE_LTCG)
@@ -344,13 +346,29 @@ target_link_libraries(GameMakerQt PRIVATE gmide_ui gmide_formats gmide_skin gmid
 
 if(WIN32)
     set_target_properties(GameMakerQt PROPERTIES WIN32_EXECUTABLE TRUE)
+elseif(APPLE)
+    set_target_properties(GameMakerQt PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_BUNDLE_NAME "GameMaker-Qt"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.gamemakerqt.ide"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_ICON_FILE "GameMaker-Qt.icns"
+    )
 endif()
 
-# Copy extracted runtime resources next to the executable for fast loading & skin customization
+if(APPLE)
+    set(GMIDE_IDE_DATA_DIR "$<TARGET_FILE_DIR:GameMakerQt>/../Resources")
+else()
+    set(GMIDE_IDE_DATA_DIR "$<TARGET_FILE_DIR:GameMakerQt>")
+endif()
+
+# Copy extracted runtime resources next to the executable (or into .app/Contents/Resources on macOS)
 add_custom_command(TARGET GameMakerQt POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${GMIDE_IDE_DATA_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/resources"
-        "$<TARGET_FILE_DIR:GameMakerQt>/resources"
+        "${GMIDE_IDE_DATA_DIR}/resources"
     COMMENT "Syncing GameMaker-Qt runtime resources..."
 )
 
@@ -372,35 +390,35 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gm8/windows")
         COMMENT "Syncing portable GM 8.x runtime..."
     )
     add_custom_command(TARGET GameMakerQt POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gm8/windows"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${GMIDE_IDE_DATA_DIR}/runtime/gm8/windows"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gm8/windows"
-            "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gm8/windows"
+            "${GMIDE_IDE_DATA_DIR}/runtime/gm8/windows"
         COMMENT "Syncing portable GM 8.x runtime..."
     )
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}")
     add_custom_command(TARGET GameMakerQt POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${GMIDE_IDE_DATA_DIR}/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
-            "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
+            "${GMIDE_IDE_DATA_DIR}/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
         COMMENT "Syncing portable GMS 1.4 (${GMIDE_HOST_RUNTIME_PLATFORM}) runtime..."
     )
     if(UNIX AND NOT APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/linux/runner")
         add_custom_command(TARGET GameMakerQt POST_BUILD
-            COMMAND chmod +x "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/linux/runner"
+            COMMAND chmod +x "${GMIDE_IDE_DATA_DIR}/runtime/gms/linux/runner"
         )
     elseif(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/macos/YoYoRunner.app/Contents/MacOS/Mac_Runner")
         add_custom_command(TARGET GameMakerQt POST_BUILD
-            COMMAND chmod +x "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/macos/YoYoRunner.app/Contents/MacOS/Mac_Runner"
+            COMMAND chmod +x "${GMIDE_IDE_DATA_DIR}/runtime/gms/macos/YoYoRunner.app/Contents/MacOS/Mac_Runner"
         )
     endif()
 endif()
 
 # Localization scaffolding (translations/*.ts -> *.qm)
 file(GLOB GMIDE_TS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/resources/translations/*.ts")
-if(GMIDE_TS_FILES)
+if(GMIDE_TS_FILES AND TARGET Qt6::lrelease)
     qt_add_translations(GameMakerQt TS_FILES ${GMIDE_TS_FILES})
 endif()

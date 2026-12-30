@@ -4,6 +4,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <functional>
 
 namespace gmide {
 
@@ -13,6 +14,8 @@ struct ProjectIoOptions {
     QString gmkLegacyEncoding = QStringLiteral("System");
     // Override dialect on save (optional; backends use project.dialect by default)
     ProjectDialect targetDialect = ProjectDialect::GMS14;
+    // Optional progress callback invoked during load/save (percent 0..100, current resource label)
+    std::function<void(int percent, const QString& label)> onProgress;
 };
 
 struct ProjectIoResult {

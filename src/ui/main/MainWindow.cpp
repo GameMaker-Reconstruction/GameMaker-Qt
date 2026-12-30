@@ -10,6 +10,7 @@
 #include "ui/code/GmlDictionary.h"
 #include "ui/dialogs/ConfigManagerDialog.h"
 #include "ui/dialogs/PreferencesDialog.h"
+#include "ui/dialogs/ProgressDialog.h"
 #include "ui/editors/BackgroundEditorForm.h"
 #include "ui/editors/DnDActionWidgets.h"
 #include "ui/editors/ExtensionEditorForm.h"
@@ -799,19 +800,32 @@ bool MainWindow::openProjectFile(const QString& path) {
         return false;
     }
 
+    ProjectDialect detectedDialect = ProjectDialect::GMS14;
+    ProjectIO::detectDialectFromPath(path, detectedDialect);
+    QWidget* hostParent = isVisible() ? this : nullptr;
+    ProgressDialog progressDlg(ProgressDialog::formatTitle(path, detectedDialect, false), hostParent);
+    progressDlg.setProgress(0, QFileInfo(path).fileName(), true);
+
     Project loaded;
     ProjectIoOptions opts;
     opts.gmkLegacyEncoding = m_settings.gmkLegacyEncoding;
+    opts.onProgress = [&progressDlg](int pct, const QString& label) {
+        progressDlg.setProgress(qBound(0, (pct * 95) / 100, 95), label);
+    };
     const ProjectIoResult res = ProjectIO::loadProject(path, loaded, opts);
     if (!res.ok) {
+        progressDlg.finishAndClose();
         VclMessageBox::critical(this, tr("Open Project Failed"), res.errorMessage);
         m_compileForm->appendCompileLine(tr("ERROR: %1").arg(res.errorMessage));
         return false;
     }
 
+    progressDlg.setProgress(97, tr("Building resource tree..."), true);
     m_project = std::move(loaded);
     bindProjectToUi();
     recordRecentProject(m_project.filePath);
+    progressDlg.setProgress(100, tr("Done"), true);
+    progressDlg.finishAndClose();
 
     m_compileForm->appendCompileLine(
         tr("Loaded %1 (%2): %3 sprites, %4 sounds, %5 backgrounds, %6 paths, %7 scripts, "
@@ -883,10 +897,18 @@ bool MainWindow::saveProjectToPath(const QString& path) {
 
     syncAllTreesToProject();
 
+    QWidget* hostParent = isVisible() ? this : nullptr;
+    ProgressDialog progressDlg(ProgressDialog::formatTitle(path, targetDialect, true), hostParent);
+    progressDlg.setProgress(0, QFileInfo(path).fileName(), true);
+
     ProjectIoOptions opts;
     opts.gmkLegacyEncoding = m_settings.gmkLegacyEncoding;
     opts.targetDialect = targetDialect;
+    opts.onProgress = [&progressDlg](int pct, const QString& label) {
+        progressDlg.setProgress(pct, label);
+    };
     const ProjectIoResult res = ProjectIO::saveProject(path, m_project, opts);
+    progressDlg.finishAndClose();
     if (!res.ok) {
         VclMessageBox::critical(this, tr("Save Project Failed"), res.errorMessage);
         m_compileForm->appendCompileLine(tr("ERROR: %1").arg(res.errorMessage));

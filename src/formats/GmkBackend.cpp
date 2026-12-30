@@ -603,7 +603,15 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
     p.gameId = r.u32();
     p.guid = r.bytes(16);
 
+    const qint64 totalBytes = qMax<qint64>(1, fileBytes.size());
+    auto reportLoad = [&](const QString& label) {
+        if (!options.onProgress) return;
+        const int pct = static_cast<int>(qBound(qint64(0), (static_cast<qint64>(r.pos()) * 100) / totalBytes, qint64(100)));
+        options.onProgress(pct, label);
+    };
+
     // --- Settings ---
+    reportLoad(QStringLiteral("settings"));
     {
         const quint32 sver = r.u32();
         if (sver != 800) {
@@ -685,6 +693,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             (void)tr.u32(); // ver 800
             TriggerResource trig;
             trig.name = tr.str();
+            reportLoad(QStringLiteral("triggers\\") + trig.name);
             trig.condition = tr.str();
             trig.momentKind = tr.i32();
             trig.constantName = tr.str();
@@ -717,6 +726,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.sounds.appendEmptySlot(); continue; }
             SoundResource s;
             s.name = br.str();
+            reportLoad(QStringLiteral("sounds\\") + s.name);
             s.lastChanged = br.f64();
             (void)br.u32(); // ver 800
             s.kind = br.i32();
@@ -743,6 +753,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.sprites.appendEmptySlot(); continue; }
             SpriteResource s;
             s.name = br.str();
+            reportLoad(QStringLiteral("sprites\\") + s.name);
             s.lastChanged = br.f64();
             (void)br.u32(); // ver 800
             s.originX = br.i32();
@@ -777,6 +788,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.backgrounds.appendEmptySlot(); continue; }
             BackgroundResource bg;
             bg.name = br.str();
+            reportLoad(QStringLiteral("backgrounds\\") + bg.name);
             bg.lastChanged = br.f64();
             (void)br.u32(); // ver 710
             bg.isTileset = br.b32();
@@ -804,6 +816,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.paths.appendEmptySlot(); continue; }
             PathResource pt;
             pt.name = br.str();
+            reportLoad(QStringLiteral("paths\\") + pt.name);
             pt.lastChanged = br.f64();
             (void)br.u32(); // ver 530
             pt.kind = br.i32();
@@ -835,6 +848,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.scripts.appendEmptySlot(); continue; }
             ScriptResource sc;
             sc.name = br.str();
+            reportLoad(QStringLiteral("scripts\\") + sc.name);
             sc.lastChanged = br.f64();
             (void)br.u32(); // ver 800
             sc.code = br.str();
@@ -852,6 +866,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.fonts.appendEmptySlot(); continue; }
             FontResource f;
             f.name = br.str();
+            reportLoad(QStringLiteral("fonts\\") + f.name);
             f.lastChanged = br.f64();
             (void)br.u32(); // ver 800
             f.fontName = br.str();
@@ -897,6 +912,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.timelines.appendEmptySlot(); continue; }
             TimelineResource tl;
             tl.name = br.str();
+            reportLoad(QStringLiteral("timelines\\") + tl.name);
             tl.lastChanged = br.f64();
             (void)br.u32(); // ver 500
             const quint32 mcnt = br.u32();
@@ -936,6 +952,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             if (!br.b32()) { p.objects.appendEmptySlot(); continue; }
             ObjectResource obj;
             obj.name = br.str();
+            reportLoad(QStringLiteral("objects\\") + obj.name);
             obj.lastChanged = br.f64();
             (void)br.u32(); // ver 430
             const qint32 sprIdx = br.i32();
@@ -996,6 +1013,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             for (int k = 0; k < 8; ++k) { refs.bgIdx[k] = -1; refs.viewFollowIdx[k] = -1; }
 
             rm.name = br.str();
+            reportLoad(QStringLiteral("rooms\\") + rm.name);
             rm.lastChanged = br.f64();
             (void)br.u32(); // ver 541
             rm.caption = br.str();
@@ -1201,6 +1219,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             inc.lastChanged = ir.f64();
             (void)ir.u32(); // ver 800
             inc.name = ir.str();
+            reportLoad(QStringLiteral("datafiles\\") + inc.name);
             inc.filePath = ir.str();
             inc.origName = inc.name;
             inc.isOriginal = ir.b32();
@@ -1301,6 +1320,27 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
 
     res.warnings = project.collectConversionWarnings(isGm81 ? ProjectDialect::GM81 : ProjectDialect::GM80);
 
+    const int totalItems = qMax(1,
+        1 +
+        project.triggers.activeCount() +
+        project.sounds.activeCount() +
+        project.sprites.activeCount() +
+        project.backgrounds.activeCount() +
+        project.paths.activeCount() +
+        project.scripts.activeCount() +
+        project.fonts.activeCount() +
+        project.timelines.activeCount() +
+        project.objects.activeCount() +
+        project.rooms.activeCount() +
+        project.includedFiles.size() + 1);
+    int doneItems = 0;
+    auto reportSave = [&](const QString& label) {
+        if (!options.onProgress) return;
+        const int pct = qBound(0, (doneItems * 100) / totalItems, 100);
+        options.onProgress(pct, label);
+        ++doneItems;
+    };
+
     // Header
     w.u32(kGmkMagic);
     w.u32(isGm81 ? 810u : 800u);
@@ -1312,6 +1352,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
     w.bytes(guid);
 
     // Settings
+    reportSave(QStringLiteral("settings"));
     {
         w.u32(800);
         Writer sw(codec);
@@ -1384,6 +1425,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.triggers.slotCount(); ++i) {
             Writer tw(codec);
             if (const auto* t = project.triggers.atSlot(i)) {
+                reportSave(QStringLiteral("triggers\\") + t->name);
                 tw.u32(1);
                 tw.u32(800);
                 tw.str(t->name);
@@ -1416,6 +1458,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.sounds.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* s = project.sounds.atSlot(i)) {
+                reportSave(QStringLiteral("sounds\\") + s->name);
                 bw.u32(1);
                 bw.str(s->name);
                 bw.f64(s->lastChanged);
@@ -1443,6 +1486,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.sprites.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* s = project.sprites.atSlot(i)) {
+                reportSave(QStringLiteral("sprites\\") + s->name);
                 bw.u32(1);
                 bw.str(s->name);
                 bw.f64(s->lastChanged);
@@ -1476,6 +1520,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.backgrounds.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* bg = project.backgrounds.atSlot(i)) {
+                reportSave(QStringLiteral("backgrounds\\") + bg->name);
                 bw.u32(1);
                 bw.str(bg->name);
                 bw.f64(bg->lastChanged);
@@ -1503,6 +1548,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.paths.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* pt = project.paths.atSlot(i)) {
+                reportSave(QStringLiteral("paths\\") + pt->name);
                 bw.u32(1);
                 bw.str(pt->name);
                 bw.f64(pt->lastChanged);
@@ -1536,6 +1582,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.scripts.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* sc = project.scripts.atSlot(i)) {
+                reportSave(QStringLiteral("scripts\\") + sc->name);
                 bw.u32(1);
                 bw.str(sc->name);
                 bw.f64(sc->lastChanged);
@@ -1555,6 +1602,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.fonts.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* f = project.fonts.atSlot(i)) {
+                reportSave(QStringLiteral("fonts\\") + f->name);
                 bw.u32(1);
                 bw.str(f->name);
                 bw.f64(f->lastChanged);
@@ -1587,6 +1635,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.timelines.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* tl = project.timelines.atSlot(i)) {
+                reportSave(QStringLiteral("timelines\\") + tl->name);
                 bw.u32(1);
                 bw.str(tl->name);
                 bw.f64(tl->lastChanged);
@@ -1614,6 +1663,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.objects.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* obj = project.objects.atSlot(i)) {
+                reportSave(QStringLiteral("objects\\") + obj->name);
                 bw.u32(1);
                 bw.str(obj->name);
                 bw.f64(obj->lastChanged);
@@ -1664,6 +1714,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         for (int i = 0; i < project.rooms.slotCount(); ++i) {
             Writer bw(codec);
             if (const auto* rm = project.rooms.atSlot(i)) {
+                reportSave(QStringLiteral("rooms\\") + rm->name);
                 bw.u32(1);
                 bw.str(rm->name);
                 bw.f64(rm->lastChanged);
@@ -1769,6 +1820,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         w.u32(800);
         w.u32(static_cast<quint32>(project.includedFiles.size()));
         for (const auto& inc : project.includedFiles) {
+            reportSave(QStringLiteral("datafiles\\") + inc.name);
             Writer iw(codec);
             iw.f64(inc.lastChanged);
             iw.u32(800);
@@ -1869,6 +1921,7 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
     }
 
     // Atomic file write via QSaveFile
+    reportSave(QFileInfo(path).fileName());
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly)) {
         res.errorMessage = QStringLiteral("Unable to write file: %1").arg(path);
@@ -1877,6 +1930,10 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
     if (out.write(w.data()) != w.data().size() || !out.commit()) {
         res.errorMessage = QStringLiteral("Failed committing saved file: %1").arg(path);
         return res;
+    }
+
+    if (options.onProgress) {
+        options.onProgress(100, QFileInfo(path).fileName());
     }
 
     res.ok = true;

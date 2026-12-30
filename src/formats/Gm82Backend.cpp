@@ -492,7 +492,7 @@ bool Gm82Backend::canHandlePath(const QString& path) const {
     return path.toLower().endsWith(QStringLiteral(".gm82"));
 }
 
-ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, const ProjectIoOptions& /*options*/) {
+ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, const ProjectIoOptions& options) {
     ProjectIoResult res;
     QFileInfo fi(path);
     if (!fi.exists()) {
@@ -512,6 +512,39 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     p.filePath = fi.absoluteFilePath();
     p.projectName = fi.completeBaseName();
     p.gameId = kvUInt(rootKv, QStringLiteral("gameid"), 100000);
+
+    // Pre-read resource index.yyd lists so we have exact progress counts without double I/O
+    const QStringList trigIdx = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("triggers"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList sndIdx  = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("sounds"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList sprIdx  = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("sprites"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList bgIdx   = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("backgrounds"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList pathIdx = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("paths"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList scrIdx  = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("scripts"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList fntIdx  = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("fonts"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList tlIdx   = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("timelines"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList objIdx  = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("objects"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList rmIdx   = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("rooms"))).filePath(QStringLiteral("index.yyd")));
+    const QStringList dfIdx   = readIndexYyd(QDir(rootDir.filePath(QStringLiteral("datafiles"))).filePath(QStringLiteral("index.yyd")));
+
+    auto countNonEmpty = [](const QStringList& lst) {
+        int n = 0;
+        for (const QString& s : lst) if (!s.isEmpty()) ++n;
+        return n;
+    };
+    const int totalItems = qMax(1,
+        1 +
+        countNonEmpty(trigIdx) + countNonEmpty(sndIdx) + countNonEmpty(sprIdx) +
+        countNonEmpty(bgIdx) + countNonEmpty(pathIdx) + countNonEmpty(scrIdx) +
+        countNonEmpty(fntIdx) + countNonEmpty(tlIdx) + countNonEmpty(objIdx) +
+        countNonEmpty(rmIdx) + countNonEmpty(dfIdx));
+    int doneItems = 0;
+    auto reportLoad = [&](const QString& label) {
+        if (!options.onProgress) return;
+        const int pct = qBound(0, (doneItems * 100) / totalItems, 100);
+        options.onProgress(pct, label);
+        ++doneItems;
+    };
+    reportLoad(QStringLiteral("settings"));
 
     // Project metadata from .gm82 root
     auto& gs = p.gm8Settings;
@@ -617,8 +650,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Triggers ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("triggers")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : trigIdx) {
             if (name.isEmpty()) { p.triggers.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("triggers\\") + name);
             const KvMap kv = parseKvFile(dir.filePath(name + QStringLiteral(".txt")));
             TriggerResource tr;
             tr.name = name;
@@ -632,8 +666,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Sounds ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("sounds")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : sndIdx) {
             if (name.isEmpty()) { p.sounds.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("sounds\\") + name);
             const KvMap kv = parseKvFile(dir.filePath(name + QStringLiteral(".txt")));
             SoundResource s;
             s.name = name;
@@ -655,8 +690,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Sprites ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("sprites")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : sprIdx) {
             if (name.isEmpty()) { p.sprites.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("sprites\\") + name);
             const QDir sdir(dir.filePath(name));
             const KvMap kv = parseKvFile(sdir.filePath(QStringLiteral("sprite.txt")));
             SpriteResource s;
@@ -688,8 +724,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Backgrounds ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("backgrounds")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : bgIdx) {
             if (name.isEmpty()) { p.backgrounds.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("backgrounds\\") + name);
             const KvMap kv = parseKvFile(dir.filePath(name + QStringLiteral(".txt")));
             BackgroundResource bg;
             bg.name = name;
@@ -714,8 +751,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Paths ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("paths")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : pathIdx) {
             if (name.isEmpty()) { p.paths.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("paths\\") + name);
             const QDir pdir(dir.filePath(name));
             const KvMap kv = parseKvFile(pdir.filePath(QStringLiteral("path.txt")));
             PathResource pt;
@@ -740,8 +778,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Scripts ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("scripts")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : scrIdx) {
             if (name.isEmpty()) { p.scripts.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("scripts\\") + name);
             ScriptResource sc;
             sc.name = name;
             sc.code = readTextFile(dir.filePath(name + QStringLiteral(".gml")));
@@ -753,8 +792,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Fonts ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("fonts")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : fntIdx) {
             if (name.isEmpty()) { p.fonts.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("fonts\\") + name);
             const KvMap kv = parseKvFile(dir.filePath(name + QStringLiteral(".txt")));
             FontResource f;
             f.name = name;
@@ -774,8 +814,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Timelines ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("timelines")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : tlIdx) {
             if (name.isEmpty()) { p.timelines.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("timelines\\") + name);
             TimelineResource tl;
             tl.name = name;
             const QString gml = readTextFile(dir.filePath(name + QStringLiteral(".gml")));
@@ -793,8 +834,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Objects ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("objects")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : objIdx) {
             if (name.isEmpty()) { p.objects.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("objects\\") + name);
             const KvMap kv = parseKvFile(dir.filePath(name + QStringLiteral(".txt")));
             ObjectResource obj;
             obj.name = name;
@@ -824,8 +866,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
         const QDir dir(rootDir.filePath(QStringLiteral("rooms")));
         quint32 nextInstId = 100001;
         quint32 nextTileId = 10000001;
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : rmIdx) {
             if (name.isEmpty()) { p.rooms.appendEmptySlot(); continue; }
+            reportLoad(QStringLiteral("rooms\\") + name);
             const QDir rdir(dir.filePath(name));
             const KvMap kv = parseKvFile(rdir.filePath(QStringLiteral("room.txt")));
             RoomResource rm;
@@ -957,8 +1000,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     // --- Datafiles (Included Files) ---
     {
         const QDir dir(rootDir.filePath(QStringLiteral("datafiles")));
-        for (const QString& name : readIndexYyd(dir.filePath(QStringLiteral("index.yyd")))) {
+        for (const QString& name : dfIdx) {
             if (name.isEmpty()) continue;
+            reportLoad(QStringLiteral("datafiles\\") + name);
             const KvMap kv = parseKvFile(dir.filePath(name + QStringLiteral(".txt")));
             IncludedFileResource inc;
             inc.name = name;
@@ -984,7 +1028,7 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     return res;
 }
 
-ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, const ProjectIoOptions& /*options*/) {
+ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, const ProjectIoOptions& options) {
     ProjectIoResult res;
     res.warnings = project.collectConversionWarnings(ProjectDialect::GM82);
 
@@ -995,7 +1039,29 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         return res;
     }
 
+    const int totalItems = qMax(1,
+        2 +
+        project.triggers.activeCount() +
+        project.sounds.activeCount() +
+        project.sprites.activeCount() +
+        project.backgrounds.activeCount() +
+        project.paths.activeCount() +
+        project.scripts.activeCount() +
+        project.fonts.activeCount() +
+        project.timelines.activeCount() +
+        project.objects.activeCount() +
+        project.rooms.activeCount() +
+        project.includedFiles.size());
+    int doneItems = 0;
+    auto reportSave = [&](const QString& label) {
+        if (!options.onProgress) return;
+        const int pct = qBound(0, (doneItems * 100) / totalItems, 100);
+        options.onProgress(pct, label);
+        ++doneItems;
+    };
+
     // --- Root <Name>.gm82 ---
+    reportSave(fi.fileName());
     {
         const auto& gs = project.gm8Settings;
         QString out;
@@ -1027,6 +1093,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
     }
 
     // --- settings/ ---
+    reportSave(QStringLiteral("settings"));
     {
         const QDir sdir(rootDir.filePath(QStringLiteral("settings")));
         const auto& gs = project.gm8Settings;
@@ -1109,6 +1176,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.triggers.slotCount(); ++i) {
             if (const auto* t = project.triggers.atSlot(i)) {
+                reportSave(QStringLiteral("triggers\\") + t->name);
                 idx.append(t->name);
                 QString txt = QStringLiteral("constant=%1\r\nkind=%2\r\n").arg(t->constantName).arg(t->momentKind);
                 writeTextFile(dir.filePath(t->name + QStringLiteral(".txt")), txt);
@@ -1126,6 +1194,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.sounds.slotCount(); ++i) {
             if (const auto* s = project.sounds.atSlot(i)) {
+                reportSave(QStringLiteral("sounds\\") + s->name);
                 idx.append(s->name);
                 QString txt;
                 txt += QStringLiteral("extension=%1\r\n").arg(s->extension);
@@ -1154,6 +1223,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.sprites.slotCount(); ++i) {
             if (const auto* s = project.sprites.atSlot(i)) {
+                reportSave(QStringLiteral("sprites\\") + s->name);
                 idx.append(s->name);
                 const QDir sdir(dir.filePath(s->name));
                 QDir().mkpath(sdir.absolutePath());
@@ -1187,6 +1257,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.backgrounds.slotCount(); ++i) {
             if (const auto* bg = project.backgrounds.atSlot(i)) {
+                reportSave(QStringLiteral("backgrounds\\") + bg->name);
                 idx.append(bg->name);
                 QString txt;
                 txt += QStringLiteral("exists=%1\r\n").arg(bg->image.isNull() ? 0 : 1);
@@ -1216,6 +1287,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.paths.slotCount(); ++i) {
             if (const auto* pt = project.paths.atSlot(i)) {
+                reportSave(QStringLiteral("paths\\") + pt->name);
                 idx.append(pt->name);
                 const QDir pdir(dir.filePath(pt->name));
                 QString txt;
@@ -1246,6 +1318,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.scripts.slotCount(); ++i) {
             if (const auto* sc = project.scripts.atSlot(i)) {
+                reportSave(QStringLiteral("scripts\\") + sc->name);
                 idx.append(sc->name);
                 writeTextFile(dir.filePath(sc->name + QStringLiteral(".gml")), sc->code);
             } else {
@@ -1262,6 +1335,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.fonts.slotCount(); ++i) {
             if (const auto* f = project.fonts.atSlot(i)) {
+                reportSave(QStringLiteral("fonts\\") + f->name);
                 idx.append(f->name);
                 const int rStart = f->ranges.isEmpty() ? 32 : f->ranges.first().start;
                 const int rEnd = f->ranges.isEmpty() ? 127 : f->ranges.first().end;
@@ -1289,6 +1363,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.timelines.slotCount(); ++i) {
             if (const auto* tl = project.timelines.atSlot(i)) {
+                reportSave(QStringLiteral("timelines\\") + tl->name);
                 idx.append(tl->name);
                 QString gml;
                 for (const auto& m : tl->moments) {
@@ -1310,6 +1385,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.objects.slotCount(); ++i) {
             if (const auto* obj = project.objects.atSlot(i)) {
+                reportSave(QStringLiteral("objects\\") + obj->name);
                 idx.append(obj->name);
                 QString txt;
                 txt += QStringLiteral("sprite=%1\r\n").arg(obj->spriteName);
@@ -1341,6 +1417,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         QStringList idx;
         for (int i = 0; i < project.rooms.slotCount(); ++i) {
             if (const auto* rm = project.rooms.atSlot(i)) {
+                reportSave(QStringLiteral("rooms\\") + rm->name);
                 idx.append(rm->name);
                 const QDir rdir(dir.filePath(rm->name));
                 QString txt;
@@ -1472,6 +1549,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         const QDir dir(rootDir.filePath(QStringLiteral("datafiles")));
         QStringList idx;
         for (const auto& inc : project.includedFiles) {
+            reportSave(QStringLiteral("datafiles\\") + inc.name);
             idx.append(inc.name);
             QString txt;
             txt += QStringLiteral("store=%1\r\n").arg(inc.store ? 1 : 0);
@@ -1488,6 +1566,10 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
             }
         }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
+    }
+
+    if (options.onProgress) {
+        options.onProgress(100, fi.fileName());
     }
 
     res.ok = true;

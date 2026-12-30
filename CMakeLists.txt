@@ -283,6 +283,8 @@ add_library(gmide_ui STATIC
     src/ui/dialogs/PreferencesDialog.cpp
     src/ui/dialogs/ConfigManagerDialog.h
     src/ui/dialogs/ConfigManagerDialog.cpp
+    src/ui/dialogs/ProgressDialog.h
+    src/ui/dialogs/ProgressDialog.cpp
 )
 target_include_directories(gmide_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gmide_ui PUBLIC gmide_core gmide_formats gmide_compiler gmide_skin Qt6::Widgets Qt6::Multimedia)

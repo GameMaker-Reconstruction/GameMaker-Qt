@@ -412,7 +412,8 @@ void readGmxDatafilesTree(QXmlStreamReader& xml,
                           const QDir& rootDir,
                           const QString& relSubdir,
                           ResourceTreeNode& parentNode,
-                          QVector<IncludedFileResource>& outFiles) {
+                          QVector<IncludedFileResource>& outFiles,
+                          const std::function<void(const QString&)>& onItem = {}) {
     while (xml.readNextStartElement()) {
         if (xml.name() == u"datafiles") {
             ResourceTreeNode grp;
@@ -421,7 +422,7 @@ void readGmxDatafilesTree(QXmlStreamReader& xml,
             const QString childSubdir = relSubdir.isEmpty()
                 ? grp.name
                 : (relSubdir + QLatin1Char('/') + grp.name);
-            readGmxDatafilesTree(xml, rootDir, childSubdir, grp, outFiles);
+            readGmxDatafilesTree(xml, rootDir, childSubdir, grp, outFiles, onItem);
             parentNode.children.append(std::move(grp));
         } else if (xml.name() == u"datafile") {
             IncludedFileResource inc;
@@ -461,6 +462,11 @@ void readGmxDatafilesTree(QXmlStreamReader& xml,
             const QString relPath = relSubdir.isEmpty()
                 ? filename
                 : (relSubdir + QLatin1Char('/') + filename);
+            if (onItem) {
+                QString disp = QStringLiteral("datafiles\\") + relPath;
+                disp.replace(QLatin1Char('/'), QLatin1Char('\\'));
+                onItem(disp);
+            }
             inc.origName = filename;
             inc.filePath = relPath;
             bool readOk = false;
@@ -1266,7 +1272,7 @@ bool GmxBackend::canHandlePath(const QString& path) const {
     return path.toLower().endsWith(QStringLiteral(".project.gmx"));
 }
 
-ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const ProjectIoOptions& /*options*/) {
+ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const ProjectIoOptions& options) {
     ProjectIoResult res;
     QFileInfo fi(path);
     QFile file(path);
@@ -1274,6 +1280,8 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
         res.errorMessage = QStringLiteral("Unable to open GMX project: %1").arg(path);
         return res;
     }
+    const QByteArray projectBytes = file.readAll();
+    file.close();
 
     const QDir rootDir = fi.dir();
     Project p = Project::createEmpty(ProjectDialect::GMS14);
@@ -1284,7 +1292,58 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
     }
     p.gmsConfigs.clear();
 
-    QXmlStreamReader xml(&file);
+    // Pre-count resources in .project.gmx when a progress callback is provided
+    int totalItems = 1;
+    int doneItems = 0;
+    if (options.onProgress) {
+        int counted = 0;
+        std::function<void(QXmlStreamReader&, const QString&, const QString&)> countTree =
+            [&](QXmlStreamReader& xr, const QString& grpTag, const QString& leafTag) {
+                while (xr.readNextStartElement()) {
+                    if (xr.name() == grpTag) {
+                        countTree(xr, grpTag, leafTag);
+                    } else if (xr.name() == leafTag) {
+                        ++counted;
+                        xr.skipCurrentElement();
+                    } else {
+                        xr.skipCurrentElement();
+                    }
+                }
+            };
+        QXmlStreamReader pre(projectBytes);
+        while (pre.readNextStartElement()) {
+            if (pre.name() != u"assets") continue;
+            while (pre.readNextStartElement()) {
+                const auto t = pre.name();
+                if (t == u"Configs") countTree(pre, QStringLiteral("Configs"), QStringLiteral("Config"));
+                else if (t == u"datafiles") countTree(pre, QStringLiteral("datafiles"), QStringLiteral("datafile"));
+                else if (t == u"NewExtensions") countTree(pre, QStringLiteral("NewExtensions"), QStringLiteral("extension"));
+                else if (t == u"sounds") countTree(pre, QStringLiteral("sounds"), QStringLiteral("sound"));
+                else if (t == u"sprites") countTree(pre, QStringLiteral("sprites"), QStringLiteral("sprite"));
+                else if (t == u"backgrounds") countTree(pre, QStringLiteral("backgrounds"), QStringLiteral("background"));
+                else if (t == u"paths") countTree(pre, QStringLiteral("paths"), QStringLiteral("path"));
+                else if (t == u"scripts") countTree(pre, QStringLiteral("scripts"), QStringLiteral("script"));
+                else if (t == u"shaders") countTree(pre, QStringLiteral("shaders"), QStringLiteral("shader"));
+                else if (t == u"fonts") countTree(pre, QStringLiteral("fonts"), QStringLiteral("font"));
+                else if (t == u"objects") countTree(pre, QStringLiteral("objects"), QStringLiteral("object"));
+                else if (t == u"timelines") countTree(pre, QStringLiteral("timelines"), QStringLiteral("timeline"));
+                else if (t == u"rooms") countTree(pre, QStringLiteral("rooms"), QStringLiteral("room"));
+                else pre.skipCurrentElement();
+            }
+        }
+        totalItems = qMax(1, counted);
+    }
+
+    auto reportItem = [&](const QString& rawLabel) {
+        if (!options.onProgress) return;
+        QString label = rawLabel;
+        label.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        const int pct = qBound(0, (doneItems * 100) / totalItems, 100);
+        options.onProgress(pct, label);
+        ++doneItems;
+    };
+
+    QXmlStreamReader xml(projectBytes);
     while (xml.readNextStartElement()) {
         if (xml.name() != u"assets") continue;
         while (xml.readNextStartElement()) {
@@ -1293,6 +1352,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 while (xml.readNextStartElement()) {
                     if (xml.name() == u"Config") {
                         const QString rel = xml.readElementText();
+                        reportItem(rel);
                         p.gmsConfigs.append(loadConfigXml(rootDir, rel));
                     } else {
                         xml.skipCurrentElement();
@@ -1302,7 +1362,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 ResourceTreeNode root;
                 root.isGroup = true;
                 root.name = QStringLiteral("Included Files");
-                readGmxDatafilesTree(xml, rootDir, QString(), root, p.includedFiles);
+                readGmxDatafilesTree(xml, rootDir, QString(), root, p.includedFiles, reportItem);
                 p.trees.insert(ResourceCategory::IncludedFiles, std::move(root));
             } else if (tag == u"NewExtensions") {
                 ResourceTreeNode root;
@@ -1311,6 +1371,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 while (xml.readNextStartElement()) {
                     if (xml.name() == u"extension") {
                         const QString rel = xml.readElementText();
+                        reportItem(rel);
                         ExtensionResource ext = loadExtensionXml(rootDir, rel);
                         ResourceTreeNode leaf;
                         leaf.isGroup = false;
@@ -1328,6 +1389,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Sounds");
                 readGmxCategoryTree(xml, QStringLiteral("sounds"), QStringLiteral("sound"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         SoundResource s = loadSoundXml(rootDir, rel);
                         const QString name = s.name;
                         p.sounds.append(std::move(s));
@@ -1340,6 +1402,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Sprites");
                 readGmxCategoryTree(xml, QStringLiteral("sprites"), QStringLiteral("sprite"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         SpriteResource s = loadSpriteXml(rootDir, rel);
                         const QString name = s.name;
                         p.sprites.append(std::move(s));
@@ -1352,6 +1415,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Backgrounds");
                 readGmxCategoryTree(xml, QStringLiteral("backgrounds"), QStringLiteral("background"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         BackgroundResource bg = loadBackgroundXml(rootDir, rel);
                         const QString name = bg.name;
                         p.backgrounds.append(std::move(bg));
@@ -1364,6 +1428,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Paths");
                 readGmxCategoryTree(xml, QStringLiteral("paths"), QStringLiteral("path"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         PathResource pt = loadPathXml(rootDir, rel);
                         const QString name = pt.name;
                         p.paths.append(std::move(pt));
@@ -1376,6 +1441,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Scripts");
                 readGmxCategoryTree(xml, QStringLiteral("scripts"), QStringLiteral("script"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         ScriptResource sc;
                         QString norm = rel;
                         norm.replace(QLatin1Char('\\'), QLatin1Char('/'));
@@ -1392,6 +1458,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Shaders");
                 readGmxCategoryTree(xml, QStringLiteral("shaders"), QStringLiteral("shader"), root,
                     [&](const QString& rel, const QXmlStreamAttributes& attrs) {
+                        reportItem(rel);
                         ShaderResource sh;
                         QString norm = rel;
                         norm.replace(QLatin1Char('\\'), QLatin1Char('/'));
@@ -1418,6 +1485,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Fonts");
                 readGmxCategoryTree(xml, QStringLiteral("fonts"), QStringLiteral("font"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         FontResource fn = loadFontXml(rootDir, rel);
                         const QString name = fn.name;
                         p.fonts.append(std::move(fn));
@@ -1430,6 +1498,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Objects");
                 readGmxCategoryTree(xml, QStringLiteral("objects"), QStringLiteral("object"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         ObjectResource obj = loadObjectXml(rootDir, rel);
                         const QString name = obj.name;
                         p.objects.append(std::move(obj));
@@ -1442,6 +1511,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 root.name = QStringLiteral("Time Lines");
                 readGmxCategoryTree(xml, QStringLiteral("timelines"), QStringLiteral("timeline"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         TimelineResource tl = loadTimelineXml(rootDir, rel);
                         const QString name = tl.name;
                         p.timelines.append(std::move(tl));
@@ -1457,6 +1527,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 QSet<quint32> seenTileIds;
                 readGmxCategoryTree(xml, QStringLiteral("rooms"), QStringLiteral("room"), root,
                     [&](const QString& rel, const QXmlStreamAttributes&) {
+                        reportItem(rel);
                         RoomResource rm = loadRoomXml(rootDir, rel);
                         for (auto& inst : rm.instances) {
                             inst.id = nextInstId++;
@@ -1539,7 +1610,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
     return res;
 }
 
-ProjectIoResult GmxBackend::save(const QString& path, const Project& project, const ProjectIoOptions& /*options*/) {
+ProjectIoResult GmxBackend::save(const QString& path, const Project& project, const ProjectIoOptions& options) {
     ProjectIoResult res;
     res.warnings = project.collectConversionWarnings(ProjectDialect::GMS14);
 
@@ -1557,7 +1628,35 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
         def.name = QStringLiteral("Default");
         configs.append(def);
     }
+
+    int incPayloads = 0;
+    for (const auto& inc : project.includedFiles) {
+        if (inc.exists || !inc.data.isEmpty()) ++incPayloads;
+    }
+    const int totalItems = qMax(1,
+        configs.size() +
+        project.sprites.activeCount() +
+        project.sounds.activeCount() +
+        project.backgrounds.activeCount() +
+        project.paths.activeCount() +
+        project.scripts.activeCount() +
+        project.shaders.activeCount() +
+        project.fonts.activeCount() +
+        project.timelines.activeCount() +
+        project.objects.activeCount() +
+        project.rooms.activeCount() +
+        incPayloads +
+        project.gmsExtensions.size() + 1);
+    int doneItems = 0;
+    auto reportItem = [&](const QString& label) {
+        if (!options.onProgress) return;
+        const int pct = qBound(0, (doneItems * 100) / totalItems, 100);
+        options.onProgress(pct, label);
+        ++doneItems;
+    };
+
     for (const auto& cfg : configs) {
+        reportItem(QStringLiteral("Configs\\") + cfg.name);
         const QString cfgXml = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("Config"));
             xml.writeStartElement(QStringLiteral("Options"));
@@ -1587,6 +1686,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.sprites.slotCount(); ++i) {
         const auto* s = project.sprites.atSlot(i);
         if (!s) continue;
+        reportItem(QStringLiteral("sprites\\") + s->name);
         QDir().mkpath(rootDir.filePath(QStringLiteral("sprites/images")));
         for (int fi = 0; fi < s->frames.size(); ++fi) {
             s->frames[fi].save(rootDir.filePath(QStringLiteral("sprites/images/%1_%2.png").arg(s->name).arg(fi)), "PNG");
@@ -1632,6 +1732,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.sounds.slotCount(); ++i) {
         const auto* s = project.sounds.atSlot(i);
         if (!s) continue;
+        reportItem(QStringLiteral("sound\\") + s->name);
         const QString audioFile = s->name + (s->extension.isEmpty() ? QStringLiteral(".wav") : s->extension);
         if (!s->data.isEmpty()) {
             writeBinaryFile(rootDir.filePath(QStringLiteral("sound/audio/") + audioFile), s->data);
@@ -1682,6 +1783,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.backgrounds.slotCount(); ++i) {
         const auto* bg = project.backgrounds.atSlot(i);
         if (!bg) continue;
+        reportItem(QStringLiteral("background\\") + bg->name);
         QDir().mkpath(rootDir.filePath(QStringLiteral("background/images")));
         if (!bg->image.isNull()) {
             bg->image.save(rootDir.filePath(QStringLiteral("background/images/%1.png").arg(bg->name)), "PNG");
@@ -1716,6 +1818,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.paths.slotCount(); ++i) {
         const auto* pt = project.paths.atSlot(i);
         if (!pt) continue;
+        reportItem(QStringLiteral("paths\\") + pt->name);
         const int rmIdx = pt->backRoomName.isEmpty() ? pt->backRoomIndex : project.rooms.indexOfName(pt->backRoomName);
         const QString doc = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("path"));
@@ -1739,6 +1842,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.scripts.slotCount(); ++i) {
         const auto* sc = project.scripts.atSlot(i);
         if (!sc) continue;
+        reportItem(QStringLiteral("scripts\\") + sc->name);
         writeTextFile(rootDir.filePath(QStringLiteral("scripts/%1.gml").arg(sc->name)), sc->code);
     }
 
@@ -1746,6 +1850,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.shaders.slotCount(); ++i) {
         const auto* sh = project.shaders.atSlot(i);
         if (!sh) continue;
+        reportItem(QStringLiteral("shaders\\") + sh->name);
         const QString combined = sh->vertexCode + kShaderMarker + sh->fragmentCode;
         writeTextFile(rootDir.filePath(QStringLiteral("shaders/%1.shader").arg(sh->name)), combined);
     }
@@ -1754,6 +1859,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.fonts.slotCount(); ++i) {
         const auto* fOrig = project.fonts.atSlot(i);
         if (!fOrig) continue;
+        reportItem(QStringLiteral("fonts\\") + fOrig->name);
         FontResource fCopy = *fOrig;
         if (fCopy.atlasDirty || fCopy.atlasImage.isNull() || fCopy.glyphs.isEmpty()) {
             FontAtlasBaker::bake(fCopy);
@@ -1808,6 +1914,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.timelines.slotCount(); ++i) {
         const auto* tl = project.timelines.atSlot(i);
         if (!tl) continue;
+        reportItem(QStringLiteral("timelines\\") + tl->name);
         const QString doc = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("timeline"));
             for (const auto& m : tl->moments) {
@@ -1827,6 +1934,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.objects.slotCount(); ++i) {
         const auto* obj = project.objects.atSlot(i);
         if (!obj) continue;
+        reportItem(QStringLiteral("objects\\") + obj->name);
         const auto fmtRef = [](const QString& s) {
             return s.isEmpty() ? QStringLiteral("<undefined>") : s;
         };
@@ -1880,6 +1988,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     for (int i = 0; i < project.rooms.slotCount(); ++i) {
         const auto* rm = project.rooms.atSlot(i);
         if (!rm) continue;
+        reportItem(QStringLiteral("rooms\\") + rm->name);
         const QString doc = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("room"));
             xml.writeTextElement(QStringLiteral("caption"), rm->caption);
@@ -2015,12 +2124,16 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
             rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
             if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
             if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
+            QString disp = QStringLiteral("datafiles\\") + rel;
+            disp.replace(QLatin1Char('/'), QLatin1Char('\\'));
+            reportItem(disp);
             writeBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + rel), inc.data);
         }
     }
 
     // --- Extensions ---
     for (const auto& ext : project.gmsExtensions) {
+        reportItem(QStringLiteral("extensions\\") + ext.name);
         if (!ext.rawXml.isEmpty()) {
             writeTextFile(rootDir.filePath(QStringLiteral("extensions/%1.extension.gmx").arg(ext.name)), ext.rawXml);
         } else {
@@ -2121,6 +2234,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     }
 
     // --- Help RTF ---
+    reportItem(fi.fileName());
     writeTextFile(rootDir.filePath(QStringLiteral("help.rtf")), project.gameInfo.rtfText);
 
     // --- Root <Name>.project.gmx ---
@@ -2300,6 +2414,10 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     if (!writeTextFile(path, projectXml)) {
         res.errorMessage = QStringLiteral("Unable to write %1").arg(path);
         return res;
+    }
+
+    if (options.onProgress) {
+        options.onProgress(100, fi.fileName());
     }
 
     res.ok = true;

@@ -5,6 +5,7 @@
 #include <QPainterPath>
 #include <QStyleOptionButton>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionProgressBar>
 #include <QStyleOptionSlider>
 #include <QStyleOptionSpinBox>
 #include <QStyleOptionTab>
@@ -365,6 +366,76 @@ void GmProxyStyle::drawControl(ControlElement element,
                     painter->drawText(tr, Qt::AlignCenter | Qt::TextShowMnemonic, tabOpt->text);
                 }
                 painter->restore();
+                return;
+            }
+        }
+    }
+
+    // VCLSkin 9-slice ProgressBar (LE4-BLACKC__Progress groove + 2px-inset ProgressChunk gradient).
+    // Handle CE_ProgressBar as well as CE_ProgressBarGroove / CE_ProgressBarContents / CE_ProgressBarLabel
+    // because QStyleSheetStyle splits CE_ProgressBar into its sub-controls when delegating to baseStyle().
+    if (!bm.progress.isNull()) {
+        if (element == CE_ProgressBar) {
+            if (const auto* pb = qstyleoption_cast<const QStyleOptionProgressBar*>(option)) {
+                QStyleOptionProgressBar sub = *pb;
+                sub.rect = subElementRect(SE_ProgressBarGroove, pb, widget);
+                drawControl(CE_ProgressBarGroove, &sub, painter, widget);
+                sub.rect = subElementRect(SE_ProgressBarContents, pb, widget);
+                drawControl(CE_ProgressBarContents, &sub, painter, widget);
+                if (pb->textVisible && !pb->text.isEmpty()) {
+                    sub.rect = subElementRect(SE_ProgressBarLabel, pb, widget);
+                    drawControl(CE_ProgressBarLabel, &sub, painter, widget);
+                }
+                return;
+            }
+        }
+        if (element == CE_ProgressBarGroove) {
+            drawNineSlice(painter, option->rect, bm.progress, 0, 1, 3, 3, 3, 3);
+            return;
+        }
+        if (element == CE_ProgressBarContents) {
+            if (const auto* pb = qstyleoption_cast<const QStyleOptionProgressBar*>(option)) {
+                const QRect inner = pb->rect;
+                if (inner.isValid() && !bm.progressChunk.isNull() && pb->maximum > pb->minimum) {
+                    const double ratio = qBound(
+                        0.0,
+                        double(pb->progress - pb->minimum) / double(pb->maximum - pb->minimum),
+                        1.0);
+                    const bool vertical = !(pb->state & State_Horizontal);
+                    if (vertical) {
+                        const int fillH = qRound(ratio * inner.height());
+                        if (fillH > 0) {
+                            const QRect fillRect(inner.x(), inner.bottom() - fillH + 1, inner.width(), fillH);
+                            if (fillH < 5) {
+                                painter->drawPixmap(fillRect, bm.progressChunk);
+                            } else {
+                                drawNineSlice(painter, fillRect, bm.progressChunk, 0, 1, 2, 2, 2, 2);
+                            }
+                        }
+                    } else {
+                        const int fillW = qRound(ratio * inner.width());
+                        if (fillW > 0) {
+                            const int fx = pb->invertedAppearance ? (inner.right() - fillW + 1) : inner.x();
+                            const QRect fillRect(fx, inner.y(), fillW, inner.height());
+                            if (fillW < 5) {
+                                painter->drawPixmap(fillRect, bm.progressChunk);
+                            } else {
+                                drawNineSlice(painter, fillRect, bm.progressChunk, 0, 1, 2, 2, 2, 2);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        if (element == CE_ProgressBarLabel) {
+            if (const auto* pb = qstyleoption_cast<const QStyleOptionProgressBar*>(option)) {
+                if (pb->textVisible && !pb->text.isEmpty()) {
+                    painter->save();
+                    painter->setPen(m_skin->colors().textPrimary);
+                    painter->drawText(pb->rect, Qt::AlignCenter, pb->text);
+                    painter->restore();
+                }
                 return;
             }
         }
@@ -857,6 +928,20 @@ QSize GmProxyStyle::sizeFromContents(ContentsType type,
         }
     }
     return QProxyStyle::sizeFromContents(type, option, contentsSize, widget);
+}
+
+QRect GmProxyStyle::subElementRect(SubElement element,
+                                   const QStyleOption* option,
+                                   const QWidget* widget) const {
+    if (m_skin && m_skin->bitmaps().loaded && !m_skin->bitmaps().progress.isNull()) {
+        if (element == SE_ProgressBarGroove || element == SE_ProgressBarLabel) {
+            return option->rect;
+        }
+        if (element == SE_ProgressBarContents) {
+            return option->rect.adjusted(2, 2, -2, -2);
+        }
+    }
+    return QProxyStyle::subElementRect(element, option, widget);
 }
 
 int GmProxyStyle::styleHint(StyleHint hint,

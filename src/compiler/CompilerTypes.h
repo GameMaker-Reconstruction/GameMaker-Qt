@@ -44,6 +44,8 @@ struct CompileOptions {
     int versionRelease = 0;
     int versionBuild = 0;
     QString gmkLegacyEncoding = QStringLiteral("System");
+    QString gm8RunnerDataPath; // Path to GM 8.x rundata file or directory containing rundata & dxdata
+    QString gm8DxDataPath;     // Optional explicit path to GM 8.x dxdata (defaults to sibling of rundata)
 
     std::function<void(const QString&)> onLog;
 };

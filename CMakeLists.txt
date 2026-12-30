@@ -171,6 +171,8 @@ add_library(gmide_compiler STATIC
     src/compiler/backends/gms14/IffWriter.cpp
     src/compiler/backends/gms14/Gms14IffBackend.h
     src/compiler/backends/gms14/Gms14IffBackend.cpp
+    src/compiler/backends/gm8/Gm8ExeBackend.h
+    src/compiler/backends/gm8/Gm8ExeBackend.cpp
 )
 target_include_directories(gmide_compiler
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src

@@ -10,16 +10,19 @@ namespace {
 void printUsage() {
     std::fprintf(stdout,
         "GameMaker-Qt Native C++ Compiler (gm-compiler)\n"
-        "Usage: gm-compiler [options] <project.project.gmx>\n"
+        "Usage: gm-compiler [options] <project (.project.gmx | .gmk | .gm81 | .gm82)>\n"
         "Options:\n"
-        "  /o=<dir>,  --output=<dir>        Output directory for data.win & runtime assets\n"
+        "  /o=<path>, --output=<path>       Output directory (GMS1.4) or output .exe/dir (GM8.x)\n"
         "  /gn=<str>, --gamename=<str>      Output game name (default: project name)\n"
         "  /config=<name>, --config=<name>  Configuration name (default: Default)\n"
         "  /m=<tgt>,  --machine=<tgt>       Target platform (win, ubuntu, mac, html5)\n"
         "  /tgt=<mask>                      Target platform bitmask (default: 64)\n"
         "  /tp=<px>,  --texturepage=<px>    Max texture page dimension (default: 2048)\n"
-        "  /j=<n>,    --jobs=<n>            Worker threads for texture encoding (default: auto)\n"
+        "  /j=<n>,    --jobs=<n>            Worker threads for asset encoding (default: auto)\n"
         "  /cd=<dir>, --cachedir=<dir>      Asset cache directory\n"
+        "  /rd=<path>, --rundata=<path>     GM 8.x rundata file or directory (with sibling dxdata)\n"
+        "  /dx=<path>, --dxdata=<path>      Optional explicit GM 8.x dxdata file\n"
+        "  /enc=<name>, --encoding=<name>   Legacy .gmk (v800) text encoding (default: System)\n"
         "  /mv=<n> /iv=<n> /rv=<n> /bv=<n>  Version quad (Major.Minor.Release.Build)\n"
         "  /dbg,      --debug               Enable debug metadata\n"
         "  /dbgp=<n>                        Debugger port (default: 6509)\n"
@@ -116,6 +119,12 @@ int main(int argc, char* argv[]) {
                 opts.shortCircuit = (val.toLower() != QStringLiteral("false") && val != QStringLiteral("0"));
             } else if (key == QStringLiteral("dbgp") || key == QStringLiteral("debuggerport")) {
                 opts.debuggerPort = val.toInt();
+            } else if (key == QStringLiteral("rd") || key == QStringLiteral("rundata") || key == QStringLiteral("runner")) {
+                opts.gm8RunnerDataPath = val;
+            } else if (key == QStringLiteral("dx") || key == QStringLiteral("dxdata")) {
+                opts.gm8DxDataPath = val;
+            } else if (key == QStringLiteral("enc") || key == QStringLiteral("encoding")) {
+                opts.gmkLegacyEncoding = val;
             }
             continue;
         }

@@ -14,7 +14,7 @@ DialectFeatureProfile DialectFeatureProfile::forDialect(ProjectDialect d) {
         p.hasShaders = false;
         p.hasTriggers = true;
         p.hasMacros = false;
-        p.hasIncludedFilesTree = false;
+        p.hasIncludedFilesTree = true;
         p.hasEmbeddedExtensions = false;
         p.hasConfigsAndTargets = false;
         p.hasPhysics = false;
@@ -23,7 +23,7 @@ DialectFeatureProfile DialectFeatureProfile::forDialect(ProjectDialect d) {
         p.hasSpriteTextureSettings = false;
         p.hasNewAudioEngine = false;
         p.hasMultiRangeFonts = false;
-        p.hasCompileDock = false;
+        p.hasCompileDock = true;
         break;
 
     case ProjectDialect::GM82:

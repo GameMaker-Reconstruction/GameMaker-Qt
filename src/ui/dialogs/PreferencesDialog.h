@@ -160,9 +160,12 @@ private:
     QLineEdit* m_gmsExtraArgsEdit = nullptr;
 
     // GM 8.x Toolchain tab widgets
+    QCheckBox* m_useBuiltInGm8Compiler = nullptr;
     QLineEdit* m_gm8CompilerEdit = nullptr;
+    QPushButton* m_gm8CompilerBrowseBtn = nullptr;
     QLineEdit* m_gm8RunnerEdit = nullptr;
     QLineEdit* m_gm82CompilerEdit = nullptr;
+    QPushButton* m_gm82CompilerBrowseBtn = nullptr;
     QLineEdit* m_gm8ExtraArgsEdit = nullptr;
     QComboBox* m_gmkEncodingCombo = nullptr;
 };

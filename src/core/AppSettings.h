@@ -101,6 +101,7 @@ struct AppSettings {
     QString gmsDebuggerPath;
     QString gmsExtraCompilerArgs;
 
+    bool useBuiltInGm8Compiler = true;
     QString gm8CompilerPath;
     QString gm8RunnerPath;
     QString gm82CompilerPath;

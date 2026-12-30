@@ -139,6 +139,7 @@ AppSettings AppSettings::load() {
     s.endGroup();
 
     s.beginGroup(QStringLiteral("ToolchainGM8"));
+    cfg.useBuiltInGm8Compiler = s.value(QStringLiteral("UseBuiltInCompiler"), cfg.useBuiltInGm8Compiler).toBool();
     cfg.gm8CompilerPath = s.value(QStringLiteral("CompilerPath")).toString();
     cfg.gm8RunnerPath = s.value(QStringLiteral("RunnerPath")).toString();
     cfg.gm82CompilerPath = s.value(QStringLiteral("Gm82CompilerPath")).toString();
@@ -255,6 +256,7 @@ void AppSettings::save() const {
     s.endGroup();
 
     s.beginGroup(QStringLiteral("ToolchainGM8"));
+    s.setValue(QStringLiteral("UseBuiltInCompiler"), useBuiltInGm8Compiler);
     s.setValue(QStringLiteral("CompilerPath"), gm8CompilerPath);
     s.setValue(QStringLiteral("RunnerPath"), gm8RunnerPath);
     s.setValue(QStringLiteral("Gm82CompilerPath"), gm82CompilerPath);

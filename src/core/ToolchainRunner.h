@@ -49,10 +49,12 @@ public:
     bool cleanCache(const BuildRequest& request);
 
     // Toolchain path & argument helpers
+    static QString resolveBuiltInCompiler();
     static QString resolveGmsCompiler(const AppSettings& settings);
     static QString resolveGmsRunner(const AppSettings& settings, const QString& compilerPath);
     static QString resolveGmsDebugger(const AppSettings& settings, const QString& compilerPath);
     static QString resolveGm8Compiler(ProjectDialect dialect, const AppSettings& settings);
+    static QString resolveGm8RunnerDataPath(ProjectDialect dialect, const AppSettings& settings);
     static QString sanitizeGameName(const QString& rawName);
     static QStringList splitCommandArgs(const QString& raw);
     static QStringList buildGmsCompilerArgs(const BuildRequest& req,

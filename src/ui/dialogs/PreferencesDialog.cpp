@@ -573,39 +573,52 @@ QWidget* PreferencesDialog::createGmsToolchainTab() {
 }
 
 // ============================================================================
-// Tab 7: GM 8.x External Toolchain
+// Tab 7: GM 8.x Toolchain
 // ============================================================================
 QWidget* PreferencesDialog::createGm8ToolchainTab() {
     auto* page = new QWidget();
     auto* outer = new QGroupBox(page);
     outer->setGeometry(1, 1, 603, 378);
 
-    auto* grp = new QGroupBox(tr(" GameMaker 8.0 / 8.1 / 8.2 External Compiler && Runner "), outer);
-    grp->setGeometry(13, 14, 575, 198);
+    auto* grp = new QGroupBox(tr(" GameMaker 8.0 / 8.1 / 8.2 Compiler && Runner "), outer);
+    grp->setGeometry(13, 14, 575, 226);
 
-    auto addExeRow = [&](int y, const QString& lbl, QLineEdit*& edit, const QString& title) {
+    m_useBuiltInGm8Compiler = new QCheckBox(tr("Use built-in C++ compiler (gm-compiler)"), grp);
+    m_useBuiltInGm8Compiler->setGeometry(14, 24, 340, 17);
+
+    auto addExeRow = [&](int y, const QString& lbl, QLineEdit*& edit, const QString& title, bool allowAll = false) -> QPushButton* {
         (new QLabel(lbl, grp))->setGeometry(14, y + 2, 180, 15);
         edit = new QLineEdit(grp);
         edit->setGeometry(198, y, 332, 19);
         auto* btn = new QPushButton(QStringLiteral("..."), grp);
         btn->setGeometry(535, y - 1, 25, 21);
-        connect(btn, &QPushButton::clicked, this, [this, edit, title]() {
-            browseExecutable(edit, title);
+        connect(btn, &QPushButton::clicked, this, [this, edit, title, allowAll]() {
+            if (allowAll) {
+                const QString path = QFileDialog::getOpenFileName(
+                    this, title, edit->text(),
+                    tr("Runner Data / Executables (rundata *.exe);;All Files (*.*)"));
+                if (!path.isEmpty()) {
+                    edit->setText(QDir::toNativeSeparators(path));
+                }
+            } else {
+                browseExecutable(edit, title);
+            }
         });
+        return btn;
     };
 
-    addExeRow(26, tr("GM 8.0 / 8.1 Compiler / IDE:"), m_gm8CompilerEdit, tr("Select GM 8.x Compiler Executable"));
-    addExeRow(58, tr("GM 8.x Runner:"), m_gm8RunnerEdit, tr("Select GM 8.x Runner Executable"));
-    addExeRow(90, tr("GM 8.2 Compiler:"), m_gm82CompilerEdit, tr("Select GM 8.2 Compiler Executable"));
+    m_gm8CompilerBrowseBtn = addExeRow(54, tr("External GM 8.0 / 8.1 IDE:"), m_gm8CompilerEdit, tr("Select GM 8.x Compiler Executable"));
+    addExeRow(86, tr("GM 8.x Runner / rundata:"), m_gm8RunnerEdit, tr("Select GM 8.x rundata or Runner"), true);
+    m_gm82CompilerBrowseBtn = addExeRow(118, tr("External GM 8.2 Compiler:"), m_gm82CompilerEdit, tr("Select GM 8.2 Compiler Executable"));
 
-    (new QLabel(tr("Extra Compiler Arguments:"), grp))->setGeometry(14, 124, 180, 15);
+    (new QLabel(tr("Extra Compiler Arguments:"), grp))->setGeometry(14, 152, 180, 15);
     m_gm8ExtraArgsEdit = new QLineEdit(grp);
-    m_gm8ExtraArgsEdit->setGeometry(198, 122, 362, 19);
+    m_gm8ExtraArgsEdit->setGeometry(198, 150, 362, 19);
     m_gm8ExtraArgsEdit->setPlaceholderText(tr("Optional extra compiler arguments"));
 
-    (new QLabel(tr("Legacy .gmk (v800) Text Encoding:"), grp))->setGeometry(14, 158, 180, 15);
+    (new QLabel(tr("Legacy .gmk (v800) Text Encoding:"), grp))->setGeometry(14, 186, 180, 15);
     m_gmkEncodingCombo = new QComboBox(grp);
-    m_gmkEncodingCombo->setGeometry(198, 155, 175, 21);
+    m_gmkEncodingCombo->setGeometry(198, 183, 175, 21);
     m_gmkEncodingCombo->addItems({
         QStringLiteral("System"),
         QStringLiteral("UTF-8"),
@@ -614,6 +627,13 @@ QWidget* PreferencesDialog::createGm8ToolchainTab() {
         QStringLiteral("Shift-JIS"),
         QStringLiteral("EUC-KR"),
         QStringLiteral("Windows-1251"),
+    });
+
+    connect(m_useBuiltInGm8Compiler, &QCheckBox::toggled, this, [this](bool builtIn) {
+        if (m_gm8CompilerEdit) m_gm8CompilerEdit->setEnabled(!builtIn);
+        if (m_gm8CompilerBrowseBtn) m_gm8CompilerBrowseBtn->setEnabled(!builtIn);
+        if (m_gm82CompilerEdit) m_gm82CompilerEdit->setEnabled(!builtIn);
+        if (m_gm82CompilerBrowseBtn) m_gm82CompilerBrowseBtn->setEnabled(!builtIn);
     });
 
     return page;
@@ -715,6 +735,11 @@ void PreferencesDialog::populateFromSettings() {
     m_gmsDebuggerEdit->setText(m_settings.gmsDebuggerPath);
     m_gmsExtraArgsEdit->setText(m_settings.gmsExtraCompilerArgs);
 
+    m_useBuiltInGm8Compiler->setChecked(m_settings.useBuiltInGm8Compiler);
+    m_gm8CompilerEdit->setEnabled(!m_settings.useBuiltInGm8Compiler);
+    if (m_gm8CompilerBrowseBtn) m_gm8CompilerBrowseBtn->setEnabled(!m_settings.useBuiltInGm8Compiler);
+    m_gm82CompilerEdit->setEnabled(!m_settings.useBuiltInGm8Compiler);
+    if (m_gm82CompilerBrowseBtn) m_gm82CompilerBrowseBtn->setEnabled(!m_settings.useBuiltInGm8Compiler);
     m_gm8CompilerEdit->setText(m_settings.gm8CompilerPath);
     m_gm8RunnerEdit->setText(m_settings.gm8RunnerPath);
     m_gm82CompilerEdit->setText(m_settings.gm82CompilerPath);
@@ -817,6 +842,7 @@ void PreferencesDialog::collectIntoSettings() {
     m_settings.gmsDebuggerPath = m_gmsDebuggerEdit->text().trimmed();
     m_settings.gmsExtraCompilerArgs = m_gmsExtraArgsEdit->text().trimmed();
 
+    m_settings.useBuiltInGm8Compiler = m_useBuiltInGm8Compiler->isChecked();
     m_settings.gm8CompilerPath = m_gm8CompilerEdit->text().trimmed();
     m_settings.gm8RunnerPath = m_gm8RunnerEdit->text().trimmed();
     m_settings.gm82CompilerPath = m_gm82CompilerEdit->text().trimmed();

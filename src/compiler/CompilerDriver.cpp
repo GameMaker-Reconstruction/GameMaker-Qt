@@ -1,4 +1,5 @@
 #include "compiler/CompilerDriver.h"
+#include "compiler/backends/gm8/Gm8ExeBackend.h"
 #include "compiler/backends/gms14/Gms14IffBackend.h"
 #include "formats/ProjectIO.h"
 
@@ -50,6 +51,11 @@ CompileResult CompilerDriver::compileProject(const Project& project, const Compi
     Gms14IffBackend gms14;
     if (gms14.supportsDialect(project.dialect)) {
         return gms14.compile(project, options);
+    }
+
+    Gm8ExeBackend gm8;
+    if (gm8.supportsDialect(project.dialect)) {
+        return gm8.compile(project, options);
     }
 
     CompileResult res;

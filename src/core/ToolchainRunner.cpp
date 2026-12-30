@@ -132,24 +132,32 @@ QStringList ToolchainRunner::splitCommandArgs(const QString& raw) {
     return args;
 }
 
+QString ToolchainRunner::resolveBuiltInCompiler() {
+#ifdef Q_OS_WIN
+    const QString exeName = QStringLiteral("gm-compiler.exe");
+#else
+    const QString exeName = QStringLiteral("gm-compiler");
+#endif
+    const QStringList searchDirs = {
+        QCoreApplication::applicationDirPath(),
+        QDir::currentPath(),
+        QDir(QDir::currentPath()).filePath(QStringLiteral("build")),
+    };
+    for (const QString& dir : searchDirs) {
+        if (dir.isEmpty()) continue;
+        const QString cand = QDir(dir).filePath(exeName);
+        if (QFileInfo::exists(cand)) {
+            return QDir::toNativeSeparators(QFileInfo(cand).absoluteFilePath());
+        }
+    }
+    return {};
+}
+
 QString ToolchainRunner::resolveGmsCompiler(const AppSettings& settings) {
     if (settings.useBuiltInGmsCompiler) {
-#ifdef Q_OS_WIN
-        const QString exeName = QStringLiteral("gm-compiler.exe");
-#else
-        const QString exeName = QStringLiteral("gm-compiler");
-#endif
-        const QStringList searchDirs = {
-            QCoreApplication::applicationDirPath(),
-            QDir::currentPath(),
-            QDir(QDir::currentPath()).filePath(QStringLiteral("build")),
-        };
-        for (const QString& dir : searchDirs) {
-            if (dir.isEmpty()) continue;
-            const QString cand = QDir(dir).filePath(exeName);
-            if (QFileInfo::exists(cand)) {
-                return QDir::toNativeSeparators(QFileInfo(cand).absoluteFilePath());
-            }
+        const QString builtIn = resolveBuiltInCompiler();
+        if (!builtIn.isEmpty()) {
+            return builtIn;
         }
     }
     const QString configured = settings.gmsAssetCompilerPath.trimmed();
@@ -221,7 +229,40 @@ QString ToolchainRunner::resolveGmsDebugger(const AppSettings& settings, const Q
     return {};
 }
 
+QString ToolchainRunner::resolveGm8RunnerDataPath(ProjectDialect dialect, const AppSettings& settings) {
+    auto tryPath = [](const QString& raw) -> QString {
+        const QString p = raw.trimmed();
+        if (p.isEmpty()) return {};
+        const QFileInfo fi(p);
+        if (fi.isFile() && fi.fileName().compare(QStringLiteral("rundata"), Qt::CaseInsensitive) == 0) {
+            return QDir::toNativeSeparators(fi.absoluteFilePath());
+        }
+        const QDir dir = fi.isDir() ? QDir(fi.absoluteFilePath()) : fi.dir();
+        const QString rd = dir.filePath(QStringLiteral("rundata"));
+        if (QFileInfo::exists(rd) && QFileInfo::exists(dir.filePath(QStringLiteral("dxdata")))) {
+            return QDir::toNativeSeparators(QFileInfo(rd).absoluteFilePath());
+        }
+        return {};
+    };
+
+    if (const QString r = tryPath(settings.gm8RunnerPath); !r.isEmpty()) return r;
+    if (dialect == ProjectDialect::GM82) {
+        if (const QString r = tryPath(settings.gm82CompilerPath); !r.isEmpty()) return r;
+        if (const QString r = tryPath(settings.gm8CompilerPath); !r.isEmpty()) return r;
+    } else {
+        if (const QString r = tryPath(settings.gm8CompilerPath); !r.isEmpty()) return r;
+        if (const QString r = tryPath(settings.gm82CompilerPath); !r.isEmpty()) return r;
+    }
+    return {};
+}
+
 QString ToolchainRunner::resolveGm8Compiler(ProjectDialect dialect, const AppSettings& settings) {
+    if (settings.useBuiltInGm8Compiler) {
+        const QString builtIn = resolveBuiltInCompiler();
+        if (!builtIn.isEmpty()) {
+            return builtIn;
+        }
+    }
     const QString gm82 = settings.gm82CompilerPath.trimmed();
     const QString gm8 = settings.gm8CompilerPath.trimmed();
     if (dialect == ProjectDialect::GM82) {
@@ -439,15 +480,45 @@ void ToolchainRunner::startGm8Build() {
                                        ? QStringLiteral("build")
                                        : QStringLiteral("run"));
 
-    const bool isGm82Cli = QFileInfo::exists(QFileInfo(m_resolvedCompiler).dir().filePath(QStringLiteral("gm82save.dll")));
-    if (isGm82Cli && QFile::exists(m_buildOutputDir)) {
+    const bool isBuiltInGm8 =
+        m_activeRequest.settings.useBuiltInGm8Compiler &&
+        QFileInfo(m_resolvedCompiler).fileName().startsWith(QStringLiteral("gm-compiler"), Qt::CaseInsensitive);
+    const bool isGm82Cli = !isBuiltInGm8 &&
+                           QFileInfo::exists(QFileInfo(m_resolvedCompiler).dir().filePath(QStringLiteral("gm82save.dll")));
+    if ((isBuiltInGm8 || isGm82Cli) && QFile::exists(m_buildOutputDir)) {
         QFile::remove(m_buildOutputDir);
     }
 
     const QString rawExtra = m_activeRequest.settings.gm8ExtraCompilerArgs.trimmed();
     QStringList args;
     bool hasProjectPlaceholder = false;
-    if (!rawExtra.isEmpty()) {
+    if (isBuiltInGm8) {
+        QDir().mkpath(QFileInfo(m_buildOutputDir).absolutePath());
+        QDir().mkpath(m_buildCacheDir);
+        args << QStringLiteral("/o=%1").arg(QDir::toNativeSeparators(m_buildOutputDir))
+             << QStringLiteral("/gn=%1").arg(gameName)
+             << QStringLiteral("/cd=%1").arg(QDir::toNativeSeparators(m_buildCacheDir))
+             << QStringLiteral("/j=%1").arg(qBound(1, m_activeRequest.settings.maxParallelJobs, 32))
+             << QStringLiteral("/enc=%1").arg(m_activeRequest.settings.gmkLegacyEncoding);
+        const QString rdPath = resolveGm8RunnerDataPath(m_activeRequest.dialect, m_activeRequest.settings);
+        if (!rdPath.isEmpty()) {
+            args << QStringLiteral("/rd=%1").arg(rdPath);
+        }
+        if (m_activeRequest.settings.verboseCompileCommands) {
+            args << QStringLiteral("/v");
+        }
+        if (m_activeRequest.mode == BuildMode::Debug) {
+            args << QStringLiteral("/dbg");
+        }
+        if (m_activeRequest.settings.neverLaunchFullscreen &&
+            (m_activeRequest.mode == BuildMode::Run || m_activeRequest.mode == BuildMode::Debug)) {
+            args << QStringLiteral("/nofs");
+        }
+        if (!rawExtra.isEmpty()) {
+            args << splitCommandArgs(rawExtra);
+        }
+        args << QDir::toNativeSeparators(m_activeRequest.projectPath);
+    } else if (!rawExtra.isEmpty()) {
         for (QString tok : splitCommandArgs(rawExtra)) {
             if (tok.contains(QStringLiteral("{project}"))) {
                 hasProjectPlaceholder = true;
@@ -479,7 +550,7 @@ void ToolchainRunner::startGm8Build() {
 
     m_stage = Stage::Compiling;
     emit busyChanged(true);
-    emit statusChanged(isGm82Cli || m_activeRequest.mode == BuildMode::CreateExecutable
+    emit statusChanged(isBuiltInGm8 || isGm82Cli || m_activeRequest.mode == BuildMode::CreateExecutable
                            ? tr("Compiling...")
                            : tr("Running..."));
 
@@ -543,14 +614,18 @@ void ToolchainRunner::onCompilerFinished(int exitCode, QProcess::ExitStatus exit
             return;
         }
 
-        // Run / Debug: launch built standalone executable (or external runner if configured)
+        // Run / Debug: launch built standalone executable (or external runner wrapper if configured)
         if (builtExeExists) {
             QString execProgram = m_buildOutputDir;
             QStringList runArgs;
-            if (!m_resolvedRunner.isEmpty() && QFileInfo::exists(m_resolvedRunner)) {
+            const bool runnerIsExe =
+                !m_resolvedRunner.isEmpty() && QFileInfo::exists(m_resolvedRunner) &&
+                QFileInfo(m_resolvedRunner).fileName().compare(QStringLiteral("rundata"), Qt::CaseInsensitive) != 0 &&
+                !QFileInfo(m_resolvedRunner).isDir();
+            if (runnerIsExe) {
                 execProgram = m_resolvedRunner;
                 runArgs << QDir::toNativeSeparators(m_buildOutputDir);
-            } else if (m_activeRequest.mode == BuildMode::Debug) {
+            } else if (m_activeRequest.mode == BuildMode::Debug && !m_activeRequest.settings.useBuiltInGm8Compiler) {
                 runArgs << QStringLiteral("--YYTrace");
             }
             if (m_activeRequest.settings.showCommandsInCompile) {

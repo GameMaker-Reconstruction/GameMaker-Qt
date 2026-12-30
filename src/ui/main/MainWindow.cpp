@@ -221,7 +221,7 @@ void MainWindow::buildCentralWorkspace() {
                     ext->files[fileIdx] = dlg.resultFile();
                     ext->rawXml.clear();
                     m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                    m_resourceTree->bindProject(&m_project, true);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                     markProjectDirty();
                 }
             });
@@ -236,7 +236,7 @@ void MainWindow::buildCentralWorkspace() {
                     f.functions[funcIdx] = dlg.resultFunction();
                     ext->rawXml.clear();
                     m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                    m_resourceTree->bindProject(&m_project, true);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                     markProjectDirty();
                 }
             });
@@ -251,7 +251,7 @@ void MainWindow::buildCentralWorkspace() {
                     f.constants[constIdx] = dlg.resultConstant();
                     ext->rawXml.clear();
                     m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                    m_resourceTree->bindProject(&m_project, true);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                     markProjectDirty();
                 }
             });
@@ -277,7 +277,7 @@ void MainWindow::buildCentralWorkspace() {
                     ext->files.append(dlg.resultFile());
                     ext->rawXml.clear();
                     m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                    m_resourceTree->bindProject(&m_project, true);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                     markProjectDirty();
                 }
             });
@@ -295,7 +295,7 @@ void MainWindow::buildCentralWorkspace() {
                     ext->files.append(dlg.resultFile());
                     ext->rawXml.clear();
                     m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                    m_resourceTree->bindProject(&m_project, true);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                     markProjectDirty();
                 }
             });
@@ -327,7 +327,7 @@ void MainWindow::buildCentralWorkspace() {
                     ext->files[fileIdx].functions.append(dlg.resultFunction());
                     ext->rawXml.clear();
                     m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                    m_resourceTree->bindProject(&m_project, true);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                     markProjectDirty();
                 }
             });
@@ -342,7 +342,7 @@ void MainWindow::buildCentralWorkspace() {
                     ext->files[fileIdx].constants.append(dlg.resultConstant());
                     ext->rawXml.clear();
                     m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                    m_resourceTree->bindProject(&m_project, true);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                     markProjectDirty();
                 }
             });
@@ -359,7 +359,7 @@ void MainWindow::buildCentralWorkspace() {
                 ext->files.removeAt(fileIdx);
                 ext->rawXml.clear();
                 m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                m_resourceTree->bindProject(&m_project, true);
+                m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                 markProjectDirty();
             });
     connect(m_resourceTree, &ResourceTreeWidget::deleteExtensionFunctionRequested, this,
@@ -376,7 +376,7 @@ void MainWindow::buildCentralWorkspace() {
                 f.functions.removeAt(funcIdx);
                 ext->rawXml.clear();
                 m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                m_resourceTree->bindProject(&m_project, true);
+                m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                 markProjectDirty();
             });
     connect(m_resourceTree, &ResourceTreeWidget::deleteExtensionConstantRequested, this,
@@ -393,7 +393,7 @@ void MainWindow::buildCentralWorkspace() {
                 f.constants.removeAt(constIdx);
                 ext->rawXml.clear();
                 m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
-                m_resourceTree->bindProject(&m_project, true);
+                m_resourceTree->updateResourceItem(ResourceCategory::Extensions, ext->name, ext->name);
                 markProjectDirty();
             });
 }
@@ -663,7 +663,7 @@ void MainWindow::buildToolbar() {
         if (!cfg.isEmpty() && m_project.activeConfigName != cfg) {
             m_project.activeConfigName = cfg;
             if (m_profile.hasMacros) {
-                m_resourceTree->bindProject(&m_project, true);
+                m_resourceTree->rebuildCategory(ResourceCategory::Macros);
             }
         }
     });
@@ -1505,7 +1505,7 @@ void MainWindow::onDeleteTreeItem(QTreeWidgetItem* item) {
         }
     }
     if (cat == ResourceCategory::Sprites && !deletedNames.isEmpty()) {
-        m_resourceTree->bindProject(&m_project, true);
+        m_resourceTree->refreshLoadedObjectIcons();
     }
     markProjectDirty();
 }
@@ -1519,8 +1519,7 @@ void MainWindow::onRenameResourceAttempted(ResourceCategory cat,
     }
     if (newName.isEmpty() || !m_project.renameResource(cat, oldName, newName)) {
         // Revert invalid or colliding rename
-        m_resourceTree->bindProject(&m_project, true);
-        m_resourceTree->selectResource(cat, oldName);
+        m_resourceTree->revertItemText(item, oldName);
         if (!newName.isEmpty()) {
             VclMessageBox::warning(this, tr("Rename Resource"),
                                  tr("A resource named '%1' already exists.").arg(newName));
@@ -2298,7 +2297,17 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
     }
 
     if (anyImported) {
-        m_resourceTree->bindProject(&m_project, true);
+        QSet<ResourceCategory> touchedCats;
+        for (const auto& pair : importedResources) {
+            if (m_resourceTree->findResourceItem(pair.first, pair.second)) {
+                m_resourceTree->updateResourceItem(pair.first, pair.second, pair.second);
+            } else {
+                touchedCats.insert(pair.first);
+            }
+        }
+        for (ResourceCategory tc : touchedCats) {
+            m_resourceTree->rebuildCategory(tc);
+        }
         if (!lastResName.isEmpty()) {
             m_resourceTree->selectResource(lastCat, lastResName);
         }
@@ -2364,7 +2373,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                     m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::IncludedFiles);
                     if (oldName != m_project.includedFiles[i].name) {
                         m_project.trees[ResourceCategory::IncludedFiles].renameResource(oldName, m_project.includedFiles[i].name);
-                        m_resourceTree->bindProject(&m_project, true);
+                        m_resourceTree->updateResourceItem(ResourceCategory::IncludedFiles, oldName, m_project.includedFiles[i].name);
                     }
                     markProjectDirty();
                 }
@@ -2398,8 +2407,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Scripts, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Scripts, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Scripts, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Scripts, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Scripts, updated.name);
                         markProjectDirty();
                     });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(11));
@@ -2424,8 +2433,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Shaders, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Shaders, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Shaders, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Shaders, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Shaders, updated.name);
                         markProjectDirty();
                     });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(11));
@@ -2450,8 +2459,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Objects, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Objects, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Objects, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Objects, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Objects, updated.name);
                         markProjectDirty();
                     });
             connect(ed, &ObjectEditorForm::openResourceRequested, this, &MainWindow::onOpenResource);
@@ -2486,8 +2495,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Sprites, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Sprites, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Sprites, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Sprites, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Sprites, updated.name);
                         markProjectDirty();
                     });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(6));
@@ -2512,8 +2521,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Sounds, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Sounds, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Sounds, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Sounds, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Sounds, updated.name);
                         markProjectDirty();
                     });
             const int sndIcon = (snd->kind == 1) ? 15 : (snd->kind == 2 ? 10 : (snd->kind == 3 ? 17 : 14));
@@ -2539,8 +2548,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Backgrounds, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Backgrounds, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Backgrounds, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Backgrounds, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Backgrounds, updated.name);
                         markProjectDirty();
                     });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(16));
@@ -2565,8 +2574,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Paths, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Paths, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Paths, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Paths, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Paths, updated.name);
                         markProjectDirty();
                     });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(18));
@@ -2591,8 +2600,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Fonts, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Fonts, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Fonts, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Fonts, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Fonts, updated.name);
                         markProjectDirty();
                     });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(9));
@@ -2617,8 +2626,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Timelines, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Timelines, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Timelines, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Timelines, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Timelines, updated.name);
                         markProjectDirty();
                     });
             connect(ed, &TimelineEditorForm::openCodeEditorRequested, this, &MainWindow::openCodeEditorWindow);
@@ -2650,8 +2659,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Rooms, oldName, updated.name);
                             m_workspace->notifyResourceUpdated(ResourceCategory::Rooms, updated.name);
                         }
-                        m_resourceTree->bindProject(&m_project, true);
-                        m_resourceTree->selectResource(ResourceCategory::Rooms, updated.name);
+                        m_resourceTree->updateResourceItem(ResourceCategory::Rooms, oldName, updated.name);
+                        if (renamed) m_resourceTree->selectResource(ResourceCategory::Rooms, updated.name);
                         markProjectDirty();
                     });
             connect(ed, &RoomEditorForm::openResourceRequested, this, &MainWindow::onOpenResource);
@@ -2684,8 +2693,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                                 if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Extensions, oldName, updated.name);
                                 m_workspace->notifyResourceUpdated(ResourceCategory::Extensions, updated.name);
                             }
-                            m_resourceTree->bindProject(&m_project, true);
-                            m_resourceTree->selectResource(ResourceCategory::Extensions, updated.name);
+                            m_resourceTree->updateResourceItem(ResourceCategory::Extensions, oldName, updated.name);
+                            if (renamed) m_resourceTree->selectResource(ResourceCategory::Extensions, updated.name);
                             markProjectDirty();
                         });
                 m_workspace->openEditor(ed, skin.resourceTreeIcon(20));
@@ -2760,7 +2769,7 @@ void MainWindow::onEditTriggers(const QString& selectTrigger) {
         m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::Triggers);
         m_project.trees.remove(ResourceCategory::Triggers);
         m_project.synchronizeTreesAndOrders();
-        m_resourceTree->bindProject(&m_project, true);
+        m_resourceTree->rebuildCategory(ResourceCategory::Triggers);
         markProjectDirty();
     }
 }
@@ -2774,7 +2783,7 @@ void MainWindow::onEditMacros() {
         m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::Macros);
         m_project.trees.remove(ResourceCategory::Macros);
         m_project.synchronizeTreesAndOrders();
-        m_resourceTree->bindProject(&m_project, true);
+        m_resourceTree->rebuildCategory(ResourceCategory::Macros);
         markProjectDirty();
     }
 }
@@ -2800,7 +2809,7 @@ void MainWindow::onManageIncludedFiles() {
         m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::IncludedFiles);
         m_project.trees.remove(ResourceCategory::IncludedFiles);
         m_project.synchronizeTreesAndOrders();
-        m_resourceTree->bindProject(&m_project, true);
+        m_resourceTree->rebuildCategory(ResourceCategory::IncludedFiles);
         markProjectDirty();
     }
 }

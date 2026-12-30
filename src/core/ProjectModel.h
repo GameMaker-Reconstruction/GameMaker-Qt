@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QColor>
+#include <QHash>
 #include <QImage>
 #include <QMap>
 #include <QPair>
@@ -68,8 +69,13 @@ public:
     }
 
     int append(T item) {
+        const int idx = m_slots.size();
+        const QString nm = item.name;
         m_slots.append(std::move(item));
-        return m_slots.size() - 1;
+        if (!nm.isEmpty()) {
+            m_nameIndex.insert(nm, idx);
+        }
+        return idx;
     }
 
     void setSlot(int index, T item) {
@@ -78,20 +84,38 @@ public:
         }
         if (index >= m_slots.size()) {
             m_slots.resize(index + 1);
+        } else if (m_slots[index].has_value() && !m_slots[index]->name.isEmpty()) {
+            if (m_nameIndex.value(m_slots[index]->name, -1) == index) {
+                m_nameIndex.remove(m_slots[index]->name);
+            }
         }
+        const QString nm = item.name;
         m_slots[index] = std::move(item);
+        if (!nm.isEmpty()) {
+            m_nameIndex.insert(nm, index);
+        }
     }
 
     void clearSlot(int index) {
         if (index >= 0 && index < m_slots.size()) {
+            if (m_slots[index].has_value() && !m_slots[index]->name.isEmpty()) {
+                if (m_nameIndex.value(m_slots[index]->name, -1) == index) {
+                    m_nameIndex.remove(m_slots[index]->name);
+                }
+            }
             m_slots[index].reset();
         }
     }
 
     int indexOfName(const QString& name) const {
-        for (int i = 0; i < m_slots.size(); ++i) {
-            if (m_slots[i].has_value() && m_slots[i]->name == name) {
-                return i;
+        if (name.isEmpty()) {
+            return -1;
+        }
+        const auto it = m_nameIndex.constFind(name);
+        if (it != m_nameIndex.constEnd()) {
+            const int idx = it.value();
+            if (idx >= 0 && idx < m_slots.size() && m_slots[idx].has_value() && m_slots[idx]->name == name) {
+                return idx;
             }
         }
         return -1;
@@ -107,12 +131,35 @@ public:
         return (idx >= 0) ? &(*m_slots[idx]) : nullptr;
     }
 
+    bool renameByName(const QString& oldName, const QString& newName) {
+        const int idx = indexOfName(oldName);
+        if (idx < 0) {
+            return false;
+        }
+        m_nameIndex.remove(oldName);
+        m_slots[idx]->name = newName;
+        if (!newName.isEmpty()) {
+            m_nameIndex.insert(newName, idx);
+        }
+        return true;
+    }
+
+    void rebuildNameIndex() {
+        m_nameIndex.clear();
+        m_nameIndex.reserve(m_slots.size());
+        for (int i = 0; i < m_slots.size(); ++i) {
+            if (m_slots[i].has_value() && !m_slots[i]->name.isEmpty()) {
+                m_nameIndex.insert(m_slots[i]->name, i);
+            }
+        }
+    }
+
     bool removeByName(const QString& name) {
         const int idx = indexOfName(name);
         if (idx < 0) {
             return false;
         }
-        m_slots[idx].reset();
+        clearSlot(idx);
         return true;
     }
 
@@ -136,10 +183,14 @@ public:
         return out;
     }
 
-    void clear() { m_slots.clear(); }
+    void clear() {
+        m_slots.clear();
+        m_nameIndex.clear();
+    }
 
 private:
     QVector<std::optional<T>> m_slots;
+    QHash<QString, int> m_nameIndex;
 };
 
 // ============================================================================

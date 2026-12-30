@@ -156,6 +156,7 @@ void TriggerEditorDialog::saveCurrentToWorking() {
     if (auto* t = m_working.atSlot(m_rowToSlot[m_currentRow])) {
         t->name = m_nameEdit->text().trimmed();
         t->condition = m_conditionEdit->toPlainText();
+        m_working.rebuildNameIndex();
         t->constantName = m_constNameEdit->text().trimmed();
         // GM8 momentKind: 0=Middle/Step, 1=Begin Step, 2=End Step
         if (m_momentBegin->isChecked()) t->momentKind = 1;

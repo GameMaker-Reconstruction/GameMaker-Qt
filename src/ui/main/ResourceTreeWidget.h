@@ -52,8 +52,13 @@ public:
     QTreeWidgetItem* targetGroupForSelection(ResourceCategory fallbackCategory) const;
 
     // Tree mutation helpers (sync with Project model)
+    QTreeWidgetItem* findResourceItem(ResourceCategory cat, const QString& name) const;
     QTreeWidgetItem* addResourceItem(ResourceCategory cat, const QString& name, QTreeWidgetItem* parentGroup = nullptr);
     QTreeWidgetItem* addGroupItem(QTreeWidgetItem* parentGroup, const QString& groupName);
+    void updateResourceItem(ResourceCategory cat, const QString& oldName, const QString& newName);
+    void rebuildCategory(ResourceCategory cat);
+    void refreshLoadedObjectIcons();
+    void revertItemText(QTreeWidgetItem* item, const QString& originalName);
     void sortGroupChildren(QTreeWidgetItem* groupItem);
     void beginInlineRename(QTreeWidgetItem* item);
     void selectResource(ResourceCategory cat, const QString& name);
@@ -104,6 +109,9 @@ private slots:
 private:
     void rebuildRootCategories();
     void populateCategoryBranch(ResourceCategory cat, QTreeWidgetItem* parentItem, const QVector<ResourceTreeNode>& nodes);
+    void populateExtensionChildren(QTreeWidgetItem* extItem, const QString& extName);
+    void ensureChildrenIconsLoaded(QTreeWidgetItem* parentItem);
+    void clearThumbnailCache();
     QIcon iconForResource(ResourceCategory cat, const QString& name) const;
     int defaultIconIdForCategory(ResourceCategory cat) const;
     QIcon makeThumbnailIcon(const QImage& src) const;
@@ -129,6 +137,8 @@ private:
     QLabel* m_logoLabel = nullptr;
 
     QHash<int, QTreeWidgetItem*> m_roots;
+    mutable QHash<QString, QIcon> m_spriteThumbCache;
+    mutable QHash<QString, QIcon> m_bgThumbCache;
     QList<QTreeWidgetItem*> m_searchMatches;
     int m_currentMatchIndex = -1;
 };

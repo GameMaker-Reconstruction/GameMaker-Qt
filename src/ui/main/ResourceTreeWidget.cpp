@@ -35,6 +35,7 @@ constexpr int kRoleStoredName = Qt::UserRole + 4;
 constexpr int kRoleExtName = Qt::UserRole + 5;
 constexpr int kRoleExtFileIndex = Qt::UserRole + 6;
 constexpr int kRoleExtMemberIndex = Qt::UserRole + 7;
+constexpr int kRoleIconLoaded = Qt::UserRole + 8;
 
 enum NodeKind {
     NodeCategoryRoot = 1,
@@ -659,7 +660,9 @@ void ResourceTreeWidget::bindProject(const Project* project, bool preserveExpand
     }
 
     m_project = project;
+    clearThumbnailCache();
     m_suppressItemChanged = true;
+    m_tree->setUpdatesEnabled(false);
     rebuildRootCategories();
 
     if (m_project) {
@@ -732,6 +735,7 @@ void ResourceTreeWidget::bindProject(const Project* project, bool preserveExpand
 
     m_suppressItemChanged = false;
     refreshSkinIcons();
+    m_tree->setUpdatesEnabled(true);
     if (preserveExpandedState && m_tree) {
         if (auto* sb = m_tree->verticalScrollBar()) {
             sb->setValue(savedScroll);
@@ -742,8 +746,17 @@ void ResourceTreeWidget::bindProject(const Project* project, bool preserveExpand
     }
 }
 
+void ResourceTreeWidget::clearThumbnailCache() {
+    m_spriteThumbCache.clear();
+    m_bgThumbCache.clear();
+}
+
 void ResourceTreeWidget::setBigIcons(bool big) {
+    if (m_bigIcons == big) {
+        return;
+    }
     m_bigIcons = big;
+    clearThumbnailCache();
     m_tree->setIconSize(big ? QSize(24, 24) : QSize(16, 16));
     refreshSkinIcons();
 }
@@ -753,6 +766,7 @@ void ResourceTreeWidget::setDisableThumbnails(bool disable) {
         return;
     }
     m_disableThumbnails = disable;
+    clearThumbnailCache();
     refreshSkinIcons();
 }
 
@@ -814,25 +828,39 @@ QIcon ResourceTreeWidget::iconForResource(ResourceCategory cat, const QString& n
             return QIcon(blank);
         };
         if (cat == ResourceCategory::Sprites) {
-            if (const auto* s = m_project->sprites.findByName(name); s && !s->frames.isEmpty()) {
-                QIcon th = makeThumbnailIcon(s->frames.first());
-                if (!th.isNull()) return th;
+            const auto it = m_spriteThumbCache.constFind(name);
+            if (it != m_spriteThumbCache.constEnd()) {
+                return it.value();
             }
-            return makeTransparentIcon();
+            QIcon icon;
+            if (const auto* s = m_project->sprites.findByName(name); s && !s->frames.isEmpty()) {
+                icon = makeThumbnailIcon(s->frames.first());
+            }
+            if (icon.isNull()) {
+                icon = makeTransparentIcon();
+            }
+            m_spriteThumbCache.insert(name, icon);
+            return icon;
         }
         if (cat == ResourceCategory::Backgrounds) {
-            if (const auto* b = m_project->backgrounds.findByName(name); b && !b->image.isNull()) {
-                QIcon th = makeThumbnailIcon(b->image);
-                if (!th.isNull()) return th;
+            const auto it = m_bgThumbCache.constFind(name);
+            if (it != m_bgThumbCache.constEnd()) {
+                return it.value();
             }
-            return makeTransparentIcon();
+            QIcon icon;
+            if (const auto* b = m_project->backgrounds.findByName(name); b && !b->image.isNull()) {
+                icon = makeThumbnailIcon(b->image);
+            }
+            if (icon.isNull()) {
+                icon = makeTransparentIcon();
+            }
+            m_bgThumbCache.insert(name, icon);
+            return icon;
         }
         if (cat == ResourceCategory::Objects) {
             if (const auto* o = m_project->objects.findByName(name); o && !o->spriteName.isEmpty()) {
-                if (const auto* s = m_project->sprites.findByName(o->spriteName); s && !s->frames.isEmpty()) {
-                    QIcon th = makeThumbnailIcon(s->frames.first());
-                    if (!th.isNull()) return th;
-                }
+                // Directly share the cached Sprite thumbnail (zero redundant QImage::scaled!)
+                return iconForResource(ResourceCategory::Sprites, o->spriteName);
             }
             return makeTransparentIcon();
         }
@@ -876,47 +904,57 @@ void ResourceTreeWidget::populateCategoryBranch(ResourceCategory cat,
                            Qt::ItemIsDragEnabled);
 
             // Populate expandable GMS Extension children: files -> functions & macros/constants
-            if (cat == ResourceCategory::Extensions && m_project) {
-                for (const ExtensionResource& ext : m_project->gmsExtensions) {
-                    if (ext.name != n.name) continue;
-                    for (int fi = 0; fi < ext.files.size(); ++fi) {
-                        const ExtensionFile& ef = ext.files[fi];
-                        auto* fileItem = new QTreeWidgetItem(leaf);
-                        fileItem->setText(0, ef.filename);
-                        fileItem->setData(0, kRoleNodeKind, NodeExtensionFile);
-                        fileItem->setData(0, kRoleCategory, static_cast<int>(cat));
-                        fileItem->setData(0, kRoleIconId, extensionFileIconId(ef));
-                        fileItem->setData(0, kRoleExtName, ext.name);
-                        fileItem->setData(0, kRoleExtFileIndex, fi);
-                        fileItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-
-                        for (int fn = 0; fn < ef.functions.size(); ++fn) {
-                            auto* fnItem = new QTreeWidgetItem(fileItem);
-                            fnItem->setText(0, ef.functions[fn].name);
-                            fnItem->setData(0, kRoleNodeKind, NodeExtensionFunction);
-                            fnItem->setData(0, kRoleCategory, static_cast<int>(cat));
-                            fnItem->setData(0, kRoleIconId, 28);
-                            fnItem->setData(0, kRoleExtName, ext.name);
-                            fnItem->setData(0, kRoleExtFileIndex, fi);
-                            fnItem->setData(0, kRoleExtMemberIndex, fn);
-                            fnItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-                        }
-                        for (int ci = 0; ci < ef.constants.size(); ++ci) {
-                            auto* cItem = new QTreeWidgetItem(fileItem);
-                            cItem->setText(0, ef.constants[ci].name);
-                            cItem->setData(0, kRoleNodeKind, NodeExtensionConstant);
-                            cItem->setData(0, kRoleCategory, static_cast<int>(cat));
-                            cItem->setData(0, kRoleIconId, 29);
-                            cItem->setData(0, kRoleExtName, ext.name);
-                            cItem->setData(0, kRoleExtFileIndex, fi);
-                            cItem->setData(0, kRoleExtMemberIndex, ci);
-                            cItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-                        }
-                    }
-                    break;
-                }
+            if (cat == ResourceCategory::Extensions) {
+                populateExtensionChildren(leaf, n.name);
             }
         }
+    }
+}
+
+void ResourceTreeWidget::populateExtensionChildren(QTreeWidgetItem* extItem, const QString& extName) {
+    if (!extItem || !m_project) {
+        return;
+    }
+    while (extItem->childCount() > 0) {
+        delete extItem->takeChild(0);
+    }
+    for (const ExtensionResource& ext : m_project->gmsExtensions) {
+        if (ext.name != extName) continue;
+        for (int fi = 0; fi < ext.files.size(); ++fi) {
+            const ExtensionFile& ef = ext.files[fi];
+            auto* fileItem = new QTreeWidgetItem(extItem);
+            fileItem->setText(0, ef.filename);
+            fileItem->setData(0, kRoleNodeKind, NodeExtensionFile);
+            fileItem->setData(0, kRoleCategory, static_cast<int>(ResourceCategory::Extensions));
+            fileItem->setData(0, kRoleIconId, extensionFileIconId(ef));
+            fileItem->setData(0, kRoleExtName, ext.name);
+            fileItem->setData(0, kRoleExtFileIndex, fi);
+            fileItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+
+            for (int fn = 0; fn < ef.functions.size(); ++fn) {
+                auto* fnItem = new QTreeWidgetItem(fileItem);
+                fnItem->setText(0, ef.functions[fn].name);
+                fnItem->setData(0, kRoleNodeKind, NodeExtensionFunction);
+                fnItem->setData(0, kRoleCategory, static_cast<int>(ResourceCategory::Extensions));
+                fnItem->setData(0, kRoleIconId, 28);
+                fnItem->setData(0, kRoleExtName, ext.name);
+                fnItem->setData(0, kRoleExtFileIndex, fi);
+                fnItem->setData(0, kRoleExtMemberIndex, fn);
+                fnItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            }
+            for (int ci = 0; ci < ef.constants.size(); ++ci) {
+                auto* cItem = new QTreeWidgetItem(fileItem);
+                cItem->setText(0, ef.constants[ci].name);
+                cItem->setData(0, kRoleNodeKind, NodeExtensionConstant);
+                cItem->setData(0, kRoleCategory, static_cast<int>(ResourceCategory::Extensions));
+                cItem->setData(0, kRoleIconId, 29);
+                cItem->setData(0, kRoleExtName, ext.name);
+                cItem->setData(0, kRoleExtFileIndex, fi);
+                cItem->setData(0, kRoleExtMemberIndex, ci);
+                cItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            }
+        }
+        break;
     }
 }
 
@@ -980,34 +1018,73 @@ void ResourceTreeWidget::rebuildRootCategories() {
     }
 }
 
+void ResourceTreeWidget::ensureChildrenIconsLoaded(QTreeWidgetItem* parentItem) {
+    if (!parentItem) {
+        return;
+    }
+    auto& skin = SkinManager::instance();
+    const bool prevSuppress = m_suppressItemChanged;
+    m_suppressItemChanged = true;
+
+    for (int i = 0; i < parentItem->childCount(); ++i) {
+        QTreeWidgetItem* ch = parentItem->child(i);
+        if (!ch->data(0, kRoleIconLoaded).toBool()) {
+            const int kind = ch->data(0, kRoleNodeKind).toInt();
+            const auto cat = static_cast<ResourceCategory>(ch->data(0, kRoleCategory).toInt());
+            if (kind == NodeCategoryRoot || kind == NodeGroup) {
+                const int folderId = ch->isExpanded() ? 2 : 1;
+                ch->setIcon(0, skin.resourceTreeIcon(folderId, m_bigIcons));
+            } else if (kind == NodeResource) {
+                ch->setIcon(0, iconForResource(cat, ch->text(0)));
+            } else {
+                const int iconId = ch->data(0, kRoleIconId).toInt();
+                if (iconId > 0) {
+                    ch->setIcon(0, skin.resourceTreeIcon(iconId, m_bigIcons));
+                }
+            }
+            ch->setData(0, kRoleIconLoaded, true);
+        }
+        if (ch->isExpanded()) {
+            ensureChildrenIconsLoaded(ch);
+        }
+    }
+
+    m_suppressItemChanged = prevSuppress;
+}
+
 void ResourceTreeWidget::refreshSkinIcons() {
     auto& skin = SkinManager::instance();
     m_suppressItemChanged = true;
 
-    std::function<void(QTreeWidgetItem*)> updateItem = [&](QTreeWidgetItem* item) {
-        if (!item) {
-            return;
-        }
-        const int kind = item->data(0, kRoleNodeKind).toInt();
-        const auto cat = static_cast<ResourceCategory>(item->data(0, kRoleCategory).toInt());
-        if (kind == NodeCategoryRoot || kind == NodeGroup) {
-            const int folderId = item->isExpanded() ? 2 : 1;
-            item->setIcon(0, skin.resourceTreeIcon(folderId, m_bigIcons));
-        } else if (kind == NodeResource) {
-            item->setIcon(0, iconForResource(cat, item->text(0)));
-        } else {
-            const int iconId = item->data(0, kRoleIconId).toInt();
-            if (iconId > 0) {
-                item->setIcon(0, skin.resourceTreeIcon(iconId, m_bigIcons));
-            }
-        }
+    // Reset lazy icon flags across collapsed subtrees so skin / icon-size changes apply cleanly on expand
+    std::function<void(QTreeWidgetItem*)> markUnloaded = [&](QTreeWidgetItem* item) {
+        if (!item) return;
+        item->setData(0, kRoleIconLoaded, false);
         for (int i = 0; i < item->childCount(); ++i) {
-            updateItem(item->child(i));
+            markUnloaded(item->child(i));
         }
     };
-
     for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
-        updateItem(m_tree->topLevelItem(i));
+        markUnloaded(m_tree->topLevelItem(i));
+    }
+
+    // Eagerly populate icons ONLY for top-level items and currently expanded subtrees
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* top = m_tree->topLevelItem(i);
+        const int kind = top->data(0, kRoleNodeKind).toInt();
+        if (kind == NodeCategoryRoot || kind == NodeGroup) {
+            const int folderId = top->isExpanded() ? 2 : 1;
+            top->setIcon(0, skin.resourceTreeIcon(folderId, m_bigIcons));
+        } else {
+            const int iconId = top->data(0, kRoleIconId).toInt();
+            if (iconId > 0) {
+                top->setIcon(0, skin.resourceTreeIcon(iconId, m_bigIcons));
+            }
+        }
+        top->setData(0, kRoleIconLoaded, true);
+        if (top->isExpanded()) {
+            ensureChildrenIconsLoaded(top);
+        }
     }
 
     m_suppressItemChanged = false;
@@ -1075,6 +1152,25 @@ QTreeWidgetItem* ResourceTreeWidget::targetGroupForSelection(ResourceCategory fa
     return categoryRoot(fallbackCategory);
 }
 
+QTreeWidgetItem* ResourceTreeWidget::findResourceItem(ResourceCategory cat, const QString& name) const {
+    QTreeWidgetItem* root = categoryRoot(cat);
+    if (!root || name.isEmpty()) {
+        return nullptr;
+    }
+    std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findRec = [&](QTreeWidgetItem* node) -> QTreeWidgetItem* {
+        if (node->data(0, kRoleNodeKind).toInt() == NodeResource && node->text(0) == name) {
+            return node;
+        }
+        for (int i = 0; i < node->childCount(); ++i) {
+            if (auto* found = findRec(node->child(i))) {
+                return found;
+            }
+        }
+        return nullptr;
+    };
+    return findRec(root);
+}
+
 QTreeWidgetItem* ResourceTreeWidget::addResourceItem(ResourceCategory cat, const QString& name, QTreeWidgetItem* parentGroup) {
     QTreeWidgetItem* target = parentGroup;
     if (!target || static_cast<ResourceCategory>(target->data(0, kRoleCategory).toInt()) != cat) {
@@ -1092,6 +1188,7 @@ QTreeWidgetItem* ResourceTreeWidget::addResourceItem(ResourceCategory cat, const
     leaf->setData(0, kRoleStoredName, name);
     leaf->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable | Qt::ItemIsDragEnabled);
     leaf->setIcon(0, iconForResource(cat, name));
+    leaf->setData(0, kRoleIconLoaded, true);
     target->setExpanded(true);
     m_suppressItemChanged = false;
     m_tree->setCurrentItem(leaf);
@@ -1114,10 +1211,157 @@ QTreeWidgetItem* ResourceTreeWidget::addGroupItem(QTreeWidgetItem* parentGroup, 
     grp->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable |
                   Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
     grp->setIcon(0, SkinManager::instance().resourceTreeIcon(1, m_bigIcons));
+    grp->setData(0, kRoleIconLoaded, true);
     parentGroup->setExpanded(true);
     m_suppressItemChanged = false;
     m_tree->setCurrentItem(grp);
     return grp;
+}
+
+void ResourceTreeWidget::updateResourceItem(ResourceCategory cat, const QString& oldName, const QString& newName) {
+    if (cat == ResourceCategory::Sprites) {
+        m_spriteThumbCache.remove(oldName);
+        m_spriteThumbCache.remove(newName);
+    } else if (cat == ResourceCategory::Backgrounds) {
+        m_bgThumbCache.remove(oldName);
+        m_bgThumbCache.remove(newName);
+    }
+
+    QTreeWidgetItem* item = findResourceItem(cat, oldName);
+    if (!item && oldName != newName) {
+        item = findResourceItem(cat, newName);
+    }
+    if (item) {
+        m_suppressItemChanged = true;
+        if (oldName != newName) {
+            item->setText(0, newName);
+            item->setData(0, kRoleStoredName, newName);
+        }
+        if (item->data(0, kRoleIconLoaded).toBool() || !item->parent() || item->parent()->isExpanded()) {
+            item->setIcon(0, iconForResource(cat, newName));
+            item->setData(0, kRoleIconLoaded, true);
+        }
+        if (cat == ResourceCategory::Extensions) {
+            const bool wasExpanded = item->isExpanded();
+            populateExtensionChildren(item, newName);
+            if (wasExpanded) {
+                item->setExpanded(true);
+                ensureChildrenIconsLoaded(item);
+            }
+        }
+        m_suppressItemChanged = false;
+    }
+
+    // If a Sprite changed or was renamed, update any already-visible Object items referencing it
+    if (cat == ResourceCategory::Sprites) {
+        QTreeWidgetItem* objRoot = categoryRoot(ResourceCategory::Objects);
+        if (objRoot && m_project) {
+            m_suppressItemChanged = true;
+            std::function<void(QTreeWidgetItem*)> refreshObjs = [&](QTreeWidgetItem* node) {
+                if (!node) return;
+                if (node->data(0, kRoleNodeKind).toInt() == NodeResource &&
+                    node->data(0, kRoleIconLoaded).toBool()) {
+                    const QString objName = node->text(0);
+                    if (const auto* o = m_project->objects.findByName(objName)) {
+                        if (o->spriteName == newName || o->spriteName == oldName) {
+                            node->setIcon(0, iconForResource(ResourceCategory::Objects, objName));
+                        }
+                    }
+                }
+                for (int i = 0; i < node->childCount(); ++i) {
+                    refreshObjs(node->child(i));
+                }
+            };
+            refreshObjs(objRoot);
+            m_suppressItemChanged = false;
+        }
+    }
+}
+
+void ResourceTreeWidget::rebuildCategory(ResourceCategory cat) {
+    QTreeWidgetItem* root = categoryRoot(cat);
+    if (!root || root->data(0, kRoleNodeKind).toInt() != NodeCategoryRoot || !m_project) {
+        return;
+    }
+    if (cat == ResourceCategory::Sprites) m_spriteThumbCache.clear();
+    if (cat == ResourceCategory::Backgrounds) m_bgThumbCache.clear();
+
+    QSet<QString> expandedPaths;
+    std::function<void(QTreeWidgetItem*, const QString&)> collectExp =
+        [&](QTreeWidgetItem* item, const QString& prefix) {
+            if (!item) return;
+            const QString path = prefix.isEmpty() ? item->text(0) : (prefix + QLatin1Char('/') + item->text(0));
+            if (item->isExpanded()) expandedPaths.insert(path);
+            for (int i = 0; i < item->childCount(); ++i) collectExp(item->child(i), path);
+        };
+    collectExp(root, QString());
+
+    m_suppressItemChanged = true;
+    m_tree->setUpdatesEnabled(false);
+    while (root->childCount() > 0) {
+        delete root->takeChild(0);
+    }
+
+    if (cat == ResourceCategory::Macros) {
+        auto addMacroScope = [&](const QString& label, const QString& scopeKey) {
+            auto* item = new QTreeWidgetItem(root);
+            item->setText(0, label);
+            item->setData(0, kRoleNodeKind, NodeResource);
+            item->setData(0, kRoleCategory, static_cast<int>(ResourceCategory::Macros));
+            item->setData(0, kRoleIconId, 29);
+            item->setData(0, kRoleStoredName, scopeKey);
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        };
+        addMacroScope(tr("All configurations"), QStringLiteral("__ALL__"));
+        const QString activeCfg = m_project->activeConfigName.isEmpty()
+                                      ? QStringLiteral("Default")
+                                      : m_project->activeConfigName;
+        addMacroScope(activeCfg, activeCfg);
+    } else if (const auto* tree = m_project->findCategoryTree(cat)) {
+        populateCategoryBranch(cat, root, tree->children);
+    }
+
+    std::function<void(QTreeWidgetItem*, const QString&)> restoreExp =
+        [&](QTreeWidgetItem* item, const QString& prefix) {
+            if (!item) return;
+            const QString path = prefix.isEmpty() ? item->text(0) : (prefix + QLatin1Char('/') + item->text(0));
+            item->setExpanded(expandedPaths.contains(path));
+            for (int i = 0; i < item->childCount(); ++i) restoreExp(item->child(i), path);
+        };
+    restoreExp(root, QString());
+    if (root->isExpanded()) {
+        ensureChildrenIconsLoaded(root);
+    }
+
+    m_suppressItemChanged = false;
+    m_tree->setUpdatesEnabled(true);
+}
+
+void ResourceTreeWidget::refreshLoadedObjectIcons() {
+    m_spriteThumbCache.clear();
+    QTreeWidgetItem* objRoot = categoryRoot(ResourceCategory::Objects);
+    if (!objRoot || !m_project) {
+        return;
+    }
+    m_suppressItemChanged = true;
+    std::function<void(QTreeWidgetItem*)> walk = [&](QTreeWidgetItem* node) {
+        if (!node) return;
+        if (node->data(0, kRoleNodeKind).toInt() == NodeResource &&
+            node->data(0, kRoleIconLoaded).toBool()) {
+            node->setIcon(0, iconForResource(ResourceCategory::Objects, node->text(0)));
+        }
+        for (int i = 0; i < node->childCount(); ++i) walk(node->child(i));
+    };
+    walk(objRoot);
+    m_suppressItemChanged = false;
+}
+
+void ResourceTreeWidget::revertItemText(QTreeWidgetItem* item, const QString& originalName) {
+    if (!item) return;
+    m_suppressItemChanged = true;
+    item->setText(0, originalName);
+    item->setData(0, kRoleStoredName, originalName);
+    m_suppressItemChanged = false;
 }
 
 void ResourceTreeWidget::sortGroupChildren(QTreeWidgetItem* groupItem) {
@@ -1159,22 +1403,7 @@ void ResourceTreeWidget::beginInlineRename(QTreeWidgetItem* item) {
 }
 
 void ResourceTreeWidget::selectResource(ResourceCategory cat, const QString& name) {
-    QTreeWidgetItem* root = categoryRoot(cat);
-    if (!root) {
-        return;
-    }
-    std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findRec = [&](QTreeWidgetItem* node) -> QTreeWidgetItem* {
-        if (node->data(0, kRoleNodeKind).toInt() == NodeResource && node->text(0) == name) {
-            return node;
-        }
-        for (int i = 0; i < node->childCount(); ++i) {
-            if (auto* found = findRec(node->child(i))) {
-                return found;
-            }
-        }
-        return nullptr;
-    };
-    if (QTreeWidgetItem* item = findRec(root)) {
+    if (QTreeWidgetItem* item = findResourceItem(cat, name)) {
         for (QTreeWidgetItem* p = item->parent(); p; p = p->parent()) {
             p->setExpanded(true);
         }
@@ -1237,8 +1466,10 @@ void ResourceTreeWidget::onItemExpanded(QTreeWidgetItem* item) {
     if (kind == NodeCategoryRoot || kind == NodeGroup) {
         m_suppressItemChanged = true;
         item->setIcon(0, SkinManager::instance().resourceTreeIcon(2, m_bigIcons));
+        item->setData(0, kRoleIconLoaded, true);
         m_suppressItemChanged = false;
     }
+    ensureChildrenIconsLoaded(item);
 }
 
 void ResourceTreeWidget::onItemCollapsed(QTreeWidgetItem* item) {

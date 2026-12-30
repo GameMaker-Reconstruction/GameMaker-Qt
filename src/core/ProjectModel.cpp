@@ -591,8 +591,7 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
     bool ok = false;
     switch (cat) {
     case ResourceCategory::Sprites:
-        if (auto* r = sprites.findByName(oldName)) {
-            r->name = newName;
+        if (sprites.renameByName(oldName, newName)) {
             ok = true;
             // Update object references
             for (int i = 0; i < objects.slotCount(); ++i) {
@@ -606,11 +605,10 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
         }
         break;
     case ResourceCategory::Sounds:
-        if (auto* r = sounds.findByName(oldName)) { r->name = newName; ok = true; }
+        ok = sounds.renameByName(oldName, newName);
         break;
     case ResourceCategory::Backgrounds:
-        if (auto* r = backgrounds.findByName(oldName)) {
-            r->name = newName;
+        if (backgrounds.renameByName(oldName, newName)) {
             ok = true;
             for (int i = 0; i < rooms.slotCount(); ++i) {
                 if (auto* rm = rooms.atSlot(i)) {
@@ -627,23 +625,22 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
         }
         break;
     case ResourceCategory::Paths:
-        if (auto* r = paths.findByName(oldName)) { r->name = newName; ok = true; }
+        ok = paths.renameByName(oldName, newName);
         break;
     case ResourceCategory::Scripts:
-        if (auto* r = scripts.findByName(oldName)) { r->name = newName; ok = true; }
+        ok = scripts.renameByName(oldName, newName);
         break;
     case ResourceCategory::Shaders:
-        if (auto* r = shaders.findByName(oldName)) { r->name = newName; ok = true; }
+        ok = shaders.renameByName(oldName, newName);
         break;
     case ResourceCategory::Fonts:
-        if (auto* r = fonts.findByName(oldName)) { r->name = newName; ok = true; }
+        ok = fonts.renameByName(oldName, newName);
         break;
     case ResourceCategory::Timelines:
-        if (auto* r = timelines.findByName(oldName)) { r->name = newName; ok = true; }
+        ok = timelines.renameByName(oldName, newName);
         break;
     case ResourceCategory::Objects:
-        if (auto* r = objects.findByName(oldName)) {
-            r->name = newName;
+        if (objects.renameByName(oldName, newName)) {
             ok = true;
             for (int i = 0; i < objects.slotCount(); ++i) {
                 if (auto* o = objects.atSlot(i)) {
@@ -684,8 +681,7 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
         }
         break;
     case ResourceCategory::Rooms:
-        if (auto* r = rooms.findByName(oldName)) {
-            r->name = newName;
+        if (rooms.renameByName(oldName, newName)) {
             ok = true;
             for (int i = 0; i < paths.slotCount(); ++i) {
                 if (auto* p = paths.atSlot(i)) {
@@ -698,8 +694,7 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
         }
         break;
     case ResourceCategory::Triggers:
-        if (auto* r = triggers.findByName(oldName)) {
-            r->name = newName;
+        if (triggers.renameByName(oldName, newName)) {
             ok = true;
             for (int i = 0; i < objects.slotCount(); ++i) {
                 if (auto* o = objects.atSlot(i)) {

@@ -24,6 +24,8 @@ add_library(gmide_core STATIC
     src/core/ActionLibrary.cpp
     src/core/AppSettings.h
     src/core/AppSettings.cpp
+    src/core/Gm8ExtensionManager.h
+    src/core/Gm8ExtensionManager.cpp
     src/core/LocalizationManager.h
     src/core/LocalizationManager.cpp
     src/core/ProjectDialect.h
@@ -290,8 +292,15 @@ target_include_directories(gmide_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gmide_ui PUBLIC gmide_core gmide_formats gmide_compiler gmide_skin Qt6::Widgets Qt6::Multimedia)
 
 # Main executable
-qt_add_executable(GameMakerQt
+set(GMIDE_APP_SOURCES
     src/app/main.cpp
+)
+if(WIN32)
+    list(APPEND GMIDE_APP_SOURCES src/app/GameMakerQt.rc)
+endif()
+
+qt_add_executable(GameMakerQt
+    ${GMIDE_APP_SOURCES}
 )
 set_target_properties(GameMakerQt PROPERTIES OUTPUT_NAME "GameMaker-Qt")
 target_link_libraries(GameMakerQt PRIVATE gmide_ui gmide_formats gmide_skin gmide_core Qt6::Widgets)

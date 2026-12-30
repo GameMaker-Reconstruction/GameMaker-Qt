@@ -1,4 +1,5 @@
 #include "ui/code/GmlHighlighter.h"
+#include "core/Gm8ExtensionManager.h"
 #include "ui/code/GmlDictionary.h"
 
 namespace gmide {
@@ -89,6 +90,12 @@ void GmlHighlighter::setProjectSymbols(const Project* project) {
                 for (const auto& c : ef.constants) m_projectMacros.insert(c.name);
             }
         }
+        if (!project->gm8ExtensionPackages.isEmpty()) {
+            const Gm8ExtensionSymbols syms =
+                Gm8ExtensionManager::collectActiveSymbols(project->gm8ExtensionPackages, project->filePath);
+            for (const auto& fn : syms.functions) m_extensionFunctions.insert(fn.name);
+            for (const QString& c : syms.constants) m_projectMacros.insert(c);
+        }
     }
     rehighlight();
 }
@@ -99,10 +106,11 @@ void GmlHighlighter::rebuildFormats() {
     m_fmtKeyword.setFontWeight(m_boldKeywords ? QFont::Bold : QFont::Normal);
     m_fmtValue.setForeground(m_palette.colors[ColPalette::Values]);
     m_fmtComment.setForeground(m_palette.colors[ColPalette::Comments]);
-    m_fmtString.setForeground(m_palette.colors[ColPalette::Strings]);
+    m_fmtComment.setFontItalic(true);
     m_fmtConstant.setForeground(m_palette.colors[ColPalette::Constants]);
-    m_fmtFunction.setForeground(m_palette.colors[ColPalette::Functions]);
     m_fmtVariable.setForeground(m_palette.colors[ColPalette::BuiltInVars]);
+    m_fmtFunction.setForeground(m_palette.colors[ColPalette::Functions]);
+    m_fmtScript.setForeground(m_palette.colors[ColPalette::ScriptNames]);
     m_fmtResource.setForeground(m_palette.colors[ColPalette::ResourceNames]);
 }
 
@@ -175,8 +183,14 @@ void GmlHighlighter::highlightBlock(const QString& text) {
                 ++j;
             }
             if (j < len) ++j;
-            setFormat(i, j - i, m_fmtString);
+            setFormat(i, j - i, m_fmtValue);
             i = j;
+            continue;
+        }
+        // In GML, `{` and `}` are keyword synonyms for `begin` / `end` (highlighted with Keywords color)
+        if (!isShader && (c == QLatin1Char('{') || c == QLatin1Char('}'))) {
+            setFormat(i, 1, m_fmtKeyword);
+            ++i;
             continue;
         }
         // GML hex literal ($RRGGBB)
@@ -216,8 +230,9 @@ void GmlHighlighter::highlightBlock(const QString& text) {
             } else {
                 if (dict.gmlKeywords().contains(word)) {
                     setFormat(i, j - i, m_fmtKeyword);
-                } else if (m_projectScripts.contains(word) || m_extensionFunctions.contains(word) ||
-                           dict.functions(m_dialect).contains(word)) {
+                } else if (m_projectScripts.contains(word)) {
+                    setFormat(i, j - i, m_fmtScript);
+                } else if (m_extensionFunctions.contains(word) || dict.functions(m_dialect).contains(word)) {
                     setFormat(i, j - i, m_fmtFunction);
                 } else if (m_projectResources.contains(word)) {
                     setFormat(i, j - i, m_fmtResource);

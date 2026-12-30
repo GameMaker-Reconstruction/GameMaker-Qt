@@ -32,6 +32,7 @@ public:
     void applySkinAndSettings(const AppSettings& settings);
     void applyLiveEditsTo(Project& snapshot) const override;
     void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    void onProjectResourceUpdated(ResourceCategory cat, const QString& name) override;
     bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
 
     int tabCount() const { return m_tabs.size(); }
@@ -50,7 +51,7 @@ protected:
 private slots:
     void onLoadFromFile();
     void onSaveToFile();
-    void onCheckSyntax();
+    void onToggleSyntaxCheck(bool enabled);
     void onToggleFindPanel();
     void onUpdateCursorStatus();
     void onCalltipChanged(const QString& signature, int activeArg);
@@ -80,6 +81,7 @@ private:
     QToolBar* m_toolBar = nullptr;
     QLineEdit* m_nameEdit = nullptr;
     QAction* m_actFind = nullptr;
+    QAction* m_actCheck = nullptr;
     QAction* m_actComplete = nullptr;
     CodeEditorTabBar* m_tabBar = nullptr;
     QStackedWidget* m_editorStack = nullptr;

@@ -35,6 +35,7 @@ public:
                    ProjectDialect dialect,
                    CodeLanguage language,
                    const Project* project = nullptr);
+    void refreshProjectSymbols();
     void applyPaletteAndFont(const ColPalette& palette, const AppSettings& settings);
     void setAutoCompletionEnabled(bool enabled);
     bool isAutoCompletionEnabled() const { return m_autoCompleteEnabled; }
@@ -45,6 +46,8 @@ public:
 
     // Real-time GML syntax checking (powered by compiler::GmlParser)
     void setResourceName(const QString& name) { m_resourceName = name; }
+    void setSyntaxCheckEnabled(bool enabled);
+    bool isSyntaxCheckEnabled() const { return m_syntaxCheckEnabled; }
     void runSyntaxCheckNow();
     void clearSyntaxErrors();
     const QVector<GmlSyntaxError>& syntaxErrors() const { return m_syntaxErrors; }
@@ -59,6 +62,11 @@ public:
     // Editing actions
     void commentSelection();
     void uncommentSelection();
+    void toggleCommentSelection();
+    void insertLineBelow();
+    void insertLineAbove();
+    void moveLines(int delta);
+    void deleteLines();
     void showSnippetsPopup();
 
     // Find & Replace operations (matching GMS SearchPanel 1:1)
@@ -79,6 +87,7 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     void hideEvent(QHideEvent* event) override;
@@ -97,11 +106,22 @@ private:
     QString wordUnderCursor() const;
     QTextDocument::FindFlags makeFindFlags(bool caseSensitive, bool wholeWord, bool backward) const;
     int findMatchingBracket(int pos) const;
+    QString indentUnit() const;
+    bool findMatchingOpenIndent(int beforeDocPos, QChar openCh, QChar closeCh, QString& outIndent) const;
+    bool handleSmartBracketOrQuote(QKeyEvent* event);
+    bool handleSmartBackspace();
+    bool handleSmartEnter();
+    bool handleSmartHome(QKeyEvent* event);
+    void updateActiveIndentScope();
 
     QWidget* m_gutter = nullptr;
     GmlHighlighter* m_highlighter = nullptr;
     CodeCompletionPopup* m_completionPopup = nullptr;
     QTimer* m_syntaxTimer = nullptr;
+
+    int m_activeGuideLevel = -1;
+    int m_activeGuideStartBlock = -1;
+    int m_activeGuideEndBlock = -1;
 
     ColPalette m_palette;
     AppSettings m_settings;
@@ -110,6 +130,7 @@ private:
     const Project* m_project = nullptr;
     QString m_resourceName = QStringLiteral("code");
     bool m_autoCompleteEnabled = true;
+    bool m_syntaxCheckEnabled = true;
 
     QVector<GmlSyntaxError> m_syntaxErrors;
     QHash<int, QString> m_errorLines; // 1-based line -> formatted error tooltip

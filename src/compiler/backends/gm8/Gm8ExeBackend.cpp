@@ -1,5 +1,6 @@
 #include "compiler/backends/gm8/Gm8ExeBackend.h"
 #include "compiler/assets/BinaryBuffer.h"
+#include "core/Gm8ExtensionManager.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -13,10 +14,11 @@
 #include <QImage>
 #include <QMetaObject>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
-#include <QTemporaryFile>
 #include <QThread>
+#include <QUuid>
 #include <QtEndian>
 
 #include <algorithm>
@@ -452,13 +454,33 @@ void writeMask(Gm8Writer& w, const Gm8CollisionMask& m) {
 // ============================================================================
 // Loading bar / splash BMP normalization (CStream.WriteBitmap)
 // Supports already zlib-compressed BMP (.gmk/.gm81), raw BMP, or PNG (.gm82).
+// Also resolves authentic extracted GM 8.1 TOptionForm default assets.
 // ============================================================================
-QByteArray makeSolidBarBmp(int width, int height, QRgb borderColor, QRgb fillColor) {
+QByteArray loadGm8DefaultAssetBytes(const QString& relResourcePath) {
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString cwd = QDir::currentPath();
+    const QStringList candidates = {
+        QDir(appDir).filePath(QStringLiteral("resources/") + relResourcePath),
+        QDir(appDir).filePath(QStringLiteral("../resources/") + relResourcePath),
+        QDir(cwd).filePath(QStringLiteral("resources/") + relResourcePath),
+    };
+    for (const QString& path : candidates) {
+        QFile f(path);
+        if (f.exists() && f.open(QIODevice::ReadOnly)) {
+            return f.readAll();
+        }
+    }
+    return {};
+}
+
+QByteArray makeGradientBarBmp(int width, int height, QRgb edgeColor, QRgb midColor) {
     QImage img(width, height, QImage::Format_RGB888);
-    img.fill(fillColor);
     QPainter p(&img);
-    p.setPen(QColor::fromRgb(borderColor));
-    p.drawRect(0, 0, width - 1, height - 1);
+    QLinearGradient grad(0, 0, 0, height);
+    grad.setColorAt(0.0, QColor::fromRgb(edgeColor));
+    grad.setColorAt(0.5, QColor::fromRgb(midColor));
+    grad.setColorAt(1.0, QColor::fromRgb(edgeColor));
+    p.fillRect(img.rect(), grad);
     p.end();
     QByteArray bmp;
     QBuffer buf(&bmp);
@@ -760,128 +782,15 @@ void writeAction(Gm8Writer& w, const Project& p, const ActionData& a) {
 }
 
 // ============================================================================
-// GM 8.1 Extension Package (.ged + .dat) parser & forExe serializer
+// GM 8.x Extension Package (.ged + .dat) forExe serializer (uses Gm8ExtensionManager)
 // ============================================================================
-struct GedFunction {
-    QString name;
-    QString externalName;
-    int32_t callConv = 2;
-    int32_t id = 0;
-    int32_t argCount = 0;
-    std::array<int32_t, 17> argTypes{};
-    int32_t retType = 2;
-};
-
-struct GedConstant {
-    QString name;
-    QString value;
-};
-
-struct GedFile {
-    QString filename;
-    int32_t kind = 1;
-    QString initFunc;
-    QString finalFunc;
-    QVector<GedFunction> functions;
-    QVector<GedConstant> constants;
-};
-
-struct GedPackage {
-    QString name;
-    QString folderName;
-    QStringList uses;
-    QVector<GedFile> files;
+struct ResolvedExeExtension {
+    Gm8ExtensionPackage pkg;
     QByteArray datBytes;
 };
 
-bool loadGedPackage(const QString& gedPath, const QString& datPath, GedPackage& out, int32_t& nextFuncId) {
-    QFile gf(gedPath);
-    if (!gf.open(QIODevice::ReadOnly)) return false;
-    const QByteArray bytes = gf.readAll();
-
-    QFile df(datPath);
-    if (!df.open(QIODevice::ReadOnly)) return false;
-    out.datBytes = df.readAll();
-
-    int pos = 0;
-    bool ok = true;
-    auto u32 = [&]() -> uint32_t {
-        if (pos + 4 > bytes.size()) { ok = false; return 0; }
-        uint32_t v = 0;
-        std::memcpy(&v, bytes.constData() + pos, 4);
-        pos += 4;
-        return qFromLittleEndian(v);
-    };
-    auto str = [&]() -> QString {
-        const uint32_t n = u32();
-        if (!ok || pos + static_cast<int>(n) > bytes.size()) { ok = false; return {}; }
-        QString s = QString::fromUtf8(bytes.constData() + pos, static_cast<int>(n));
-        pos += static_cast<int>(n);
-        return s;
-    };
-
-    if (u32() != 700u) return false;
-    (void)u32(); // editable
-    out.name = str();
-    out.folderName = str();
-    for (int i = 0; i < 6; ++i) (void)str(); // version, author, date, license, info, helpfile
-    (void)u32(); // includeHelp
-
-    const uint32_t usesCount = u32();
-    out.uses.reserve(static_cast<int>(usesCount));
-    for (uint32_t i = 0; i < usesCount; ++i) {
-        out.uses.append(str());
-    }
-
-    const uint32_t fileCount = u32();
-    out.files.reserve(static_cast<int>(fileCount));
-    for (uint32_t fi = 0; fi < fileCount && ok; ++fi) {
-        if (u32() != 700u) { ok = false; break; }
-        GedFile f;
-        f.filename = str();
-        (void)str(); // origFilename
-        f.kind = static_cast<int32_t>(u32());
-        f.initFunc = str();
-        f.finalFunc = str();
-
-        const uint32_t fnCount = u32();
-        f.functions.reserve(static_cast<int>(fnCount));
-        for (uint32_t j = 0; j < fnCount && ok; ++j) {
-            if (u32() != 700u) { ok = false; break; }
-            GedFunction fn;
-            fn.name = str();
-            fn.externalName = str();
-            fn.callConv = static_cast<int32_t>(u32());
-            (void)str(); // helpLine
-            (void)u32(); // hidden
-            fn.argCount = static_cast<int32_t>(u32());
-            for (int k = 0; k < 17; ++k) {
-                fn.argTypes[static_cast<size_t>(k)] = static_cast<int32_t>(u32());
-            }
-            fn.retType = static_cast<int32_t>(u32());
-            if (fn.retType < 1 || fn.retType > 2) fn.retType = 2;
-            fn.id = nextFuncId++;
-            f.functions.append(std::move(fn));
-        }
-
-        const uint32_t cCount = u32();
-        f.constants.reserve(static_cast<int>(cCount));
-        for (uint32_t j = 0; j < cCount && ok; ++j) {
-            if (u32() != 700u) { ok = false; break; }
-            GedConstant c;
-            c.name = str();
-            c.value = str();
-            (void)u32(); // hidden
-            f.constants.append(std::move(c));
-        }
-
-        out.files.append(std::move(f));
-    }
-
-    return ok;
-}
-
-void writeGedPackageExe(Gm8Writer& w, const GedPackage& pkg) {
+void writeGedPackageExe(Gm8Writer& w, const ResolvedExeExtension& ext) {
+    const auto& pkg = ext.pkg;
     w.u32(700);
     w.str(pkg.name);
     w.str(pkg.folderName);
@@ -912,7 +821,7 @@ void writeGedPackageExe(Gm8Writer& w, const GedPackage& pkg) {
             w.str(c.value);
         }
     }
-    w.lenBytes(pkg.datBytes);
+    w.lenBytes(ext.datBytes);
 }
 
 // ============================================================================
@@ -1055,30 +964,185 @@ struct GrpIconDirEntry {
 };
 #pragma pack(pop)
 
-void tryPatchPeIconWin(std::vector<uint8_t>& pe, const QByteArray& icoBytes) {
+// Encode a QImage into a standard 32x32 + 16x16 32bpp DIB .ico when user picked a non-.ico image
+QByteArray encodeImageToIco(const QImage& src) {
+    if (src.isNull()) return {};
+    const int sizes[2] = {32, 16};
+    std::vector<QByteArray> dibs;
+    dibs.reserve(2);
+    for (int sz : sizes) {
+        const QImage img = src.scaled(sz, sz, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                               .convertToFormat(QImage::Format_ARGB32);
+        QImage canvas(sz, sz, QImage::Format_ARGB32);
+        canvas.fill(Qt::transparent);
+        {
+            QPainter p(&canvas);
+            p.drawImage((sz - img.width()) / 2, (sz - img.height()) / 2, img);
+        }
+        const int xorRowBytes = sz * 4;
+        const int andRowBytes = ((sz + 31) / 32) * 4;
+        QByteArray dib(40 + xorRowBytes * sz + andRowBytes * sz, '\0');
+        auto* d = reinterpret_cast<uint8_t*>(dib.data());
+        auto putU32 = [&](int off, uint32_t v) {
+            const uint32_t le = qToLittleEndian(v);
+            std::memcpy(d + off, &le, 4);
+        };
+        auto putU16 = [&](int off, uint16_t v) {
+            const uint16_t le = qToLittleEndian(v);
+            std::memcpy(d + off, &le, 2);
+        };
+        putU32(0, 40);
+        putU32(4, static_cast<uint32_t>(sz));
+        putU32(8, static_cast<uint32_t>(sz * 2));
+        putU16(12, 1);
+        putU16(14, 32);
+        putU32(20, static_cast<uint32_t>(xorRowBytes * sz + andRowBytes * sz));
+        // Bottom-up BGRA XOR bitmap
+        for (int y = 0; y < sz; ++y) {
+            const uchar* srcLine = canvas.constScanLine(sz - 1 - y);
+            std::memcpy(d + 40 + y * xorRowBytes, srcLine, static_cast<size_t>(xorRowBytes));
+        }
+        // Bottom-up 1bpp AND transparency mask
+        uint8_t* maskBase = d + 40 + xorRowBytes * sz;
+        for (int y = 0; y < sz; ++y) {
+            const auto* px = reinterpret_cast<const QRgb*>(canvas.constScanLine(sz - 1 - y));
+            uint8_t* mrow = maskBase + y * andRowBytes;
+            for (int x = 0; x < sz; ++x) {
+                if (qAlpha(px[x]) < 128) {
+                    mrow[x >> 3] |= static_cast<uint8_t>(0x80u >> (x & 7));
+                }
+            }
+        }
+        dibs.push_back(std::move(dib));
+    }
+
+    QByteArray ico;
+    const size_t headerBytes = sizeof(IcoFileHeader) + dibs.size() * sizeof(IcoDirEntry);
+    size_t totalBytes = headerBytes;
+    for (const auto& dib : dibs) totalBytes += static_cast<size_t>(dib.size());
+    ico.resize(static_cast<qsizetype>(totalBytes));
+
+    IcoFileHeader hdr{0, 1, static_cast<uint16_t>(dibs.size())};
+    std::memcpy(ico.data(), &hdr, sizeof(hdr));
+    size_t curOff = headerBytes;
+    for (size_t i = 0; i < dibs.size(); ++i) {
+        IcoDirEntry ent{};
+        ent.width = static_cast<uint8_t>(sizes[i]);
+        ent.height = static_cast<uint8_t>(sizes[i]);
+        ent.planes = 1;
+        ent.bitCount = 32;
+        ent.bytesInRes = static_cast<uint32_t>(dibs[i].size());
+        ent.imageOffset = static_cast<uint32_t>(curOff);
+        std::memcpy(ico.data() + sizeof(IcoFileHeader) + i * sizeof(IcoDirEntry), &ent, sizeof(ent));
+        std::memcpy(ico.data() + curOff, dibs[i].constData(), static_cast<size_t>(dibs[i].size()));
+        curOff += static_cast<size_t>(dibs[i].size());
+    }
+    return ico;
+}
+
+struct EnumIconLangCtx {
+    std::vector<WORD> langs;
+};
+
+BOOL CALLBACK enumLangProc(HMODULE /*hMod*/, LPCWSTR /*type*/, LPCWSTR /*name*/, WORD lang, LONG_PTR lParam) {
+    auto* ctx = reinterpret_cast<EnumIconLangCtx*>(lParam);
+    ctx->langs.push_back(lang);
+    return TRUE;
+}
+
+struct EnumIconResEntry {
+    bool isInt = true;
+    WORD intId = 0;
+    std::wstring strName;
+    std::vector<WORD> langs;
+};
+
+BOOL CALLBACK enumIconNameProc(HMODULE hMod, LPCWSTR type, LPWSTR name, LONG_PTR lParam) {
+    auto* out = reinterpret_cast<std::vector<EnumIconResEntry>*>(lParam);
+    EnumIconResEntry entry;
+    if (IS_INTRESOURCE(name)) {
+        entry.isInt = true;
+        entry.intId = static_cast<WORD>(reinterpret_cast<uintptr_t>(name));
+    } else {
+        entry.isInt = false;
+        entry.strName = name;
+    }
+    EnumIconLangCtx lctx;
+    EnumResourceLanguagesW(hMod, type, name, enumLangProc, reinterpret_cast<LONG_PTR>(&lctx));
+    entry.langs = std::move(lctx.langs);
+    out->push_back(std::move(entry));
+    return TRUE;
+}
+
+void tryPatchPeIconWin(std::vector<uint8_t>& pe, const QByteArray& rawIcoBytes) {
+    QByteArray icoBytes = rawIcoBytes;
     if (icoBytes.size() < static_cast<int>(sizeof(IcoFileHeader) + sizeof(IcoDirEntry))) {
         return;
     }
     IcoFileHeader hdr{};
     std::memcpy(&hdr, icoBytes.constData(), sizeof(hdr));
     if (hdr.reserved != 0 || hdr.type != 1 || hdr.count == 0 || hdr.count > 32) {
-        return;
+        // Fallback: if user provided a PNG/BMP image, convert it to a valid .ico
+        QImage img;
+        if (!img.loadFromData(rawIcoBytes)) return;
+        icoBytes = encodeImageToIco(img);
+        if (icoBytes.size() < static_cast<int>(sizeof(IcoFileHeader) + sizeof(IcoDirEntry))) return;
+        std::memcpy(&hdr, icoBytes.constData(), sizeof(hdr));
     }
     const size_t dirEnd = sizeof(IcoFileHeader) + static_cast<size_t>(hdr.count) * sizeof(IcoDirEntry);
     if (static_cast<size_t>(icoBytes.size()) < dirEnd) {
         return;
     }
 
-    QTemporaryFile tmp(QDir::tempPath() + QStringLiteral("/gm8_ico_XXXXXX.exe"));
-    if (!tmp.open()) return;
-    tmp.write(reinterpret_cast<const char*>(pe.data()), static_cast<qint64>(pe.size()));
-    const QString tmpPath = tmp.fileName();
-    tmp.close();
+    // Use a regular scoped QFile (NOT QTemporaryFile, which keeps its Win32 HANDLE open after close()
+    // and causes EndUpdateResourceW to fail with ERROR_SHARING_VIOLATION!).
+    const QString tmpPath = QDir::toNativeSeparators(
+        QDir::tempPath() + QStringLiteral("/gm8_ico_%1.exe")
+                               .arg(QUuid::createUuid().toString(QUuid::Id128)));
+    struct TempFileGuard {
+        QString path;
+        ~TempFileGuard() {
+            if (!path.isEmpty()) QFile::remove(path);
+        }
+    } guard{tmpPath};
+
+    {
+        QFile out(tmpPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+        const qint64 n = out.write(reinterpret_cast<const char*>(pe.data()), static_cast<qint64>(pe.size()));
+        if (n != static_cast<qint64>(pe.size())) return;
+    }
 
     const std::wstring wpath = tmpPath.toStdWString();
+
+    // 1. Inspect & collect ALL existing MAINICON and RT_ICON entries (e.g. LangID 2057 UK English in rundata!)
+    //    Then immediately FreeLibrary before BeginUpdateResourceW so there is zero file-handle lock contention.
+    std::vector<WORD> existingGroupLangs;
+    std::vector<EnumIconResEntry> existingIcons;
+    if (HMODULE hMod = LoadLibraryExW(wpath.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE)) {
+        EnumIconLangCtx grpCtx;
+        EnumResourceLanguagesW(hMod, RT_GROUP_ICON, L"MAINICON", enumLangProc, reinterpret_cast<LONG_PTR>(&grpCtx));
+        existingGroupLangs = std::move(grpCtx.langs);
+        EnumResourceNamesW(hMod, RT_ICON, enumIconNameProc, reinterpret_cast<LONG_PTR>(&existingIcons));
+        FreeLibrary(hMod);
+    }
+
     HANDLE hUpd = BeginUpdateResourceW(wpath.c_str(), FALSE);
     if (!hUpd) return;
 
+    // 2. Delete existing MAINICON & RT_ICON entries across their original language IDs (exact match to GM 8.1 sub_6CCBA0)
+    for (WORD lang : existingGroupLangs) {
+        UpdateResourceW(hUpd, RT_GROUP_ICON, L"MAINICON", lang, nullptr, 0);
+    }
+    for (const auto& entry : existingIcons) {
+        LPCWSTR resName = entry.isInt ? MAKEINTRESOURCEW(entry.intId) : entry.strName.c_str();
+        for (WORD lang : entry.langs) {
+            UpdateResourceW(hUpd, RT_ICON, resName, lang, nullptr, 0);
+        }
+    }
+
+    // 3. Write new RT_ICON entries (IDs 1..count) and RT_GROUP_ICON "MAINICON" with LangID 0x0409 (exact sub_6CCBA0)
+    constexpr WORD kIconLang = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
     std::vector<uint8_t> grpBuf(sizeof(IcoFileHeader) + static_cast<size_t>(hdr.count) * sizeof(GrpIconDirEntry));
     std::memcpy(grpBuf.data(), &hdr, sizeof(hdr));
 
@@ -1090,20 +1154,19 @@ void tryPatchPeIconWin(std::vector<uint8_t>& pe, const QByteArray& icoBytes) {
             ok = false;
             break;
         }
-        const uint16_t resId = static_cast<uint16_t>(100 + i);
+        const uint16_t resId = static_cast<uint16_t>(1 + i);
         GrpIconDirEntry ge{};
         ge.width = entry.width;
         ge.height = entry.height;
         ge.colorCount = entry.colorCount;
         ge.reserved = 0;
         ge.planes = entry.planes ? entry.planes : 1;
-        ge.bitCount = entry.bitCount;
+        ge.bitCount = entry.bitCount ? entry.bitCount : 32;
         ge.bytesInRes = entry.bytesInRes;
         ge.id = resId;
         std::memcpy(grpBuf.data() + sizeof(IcoFileHeader) + i * sizeof(GrpIconDirEntry), &ge, sizeof(ge));
 
-        if (!UpdateResourceW(hUpd, RT_ICON, MAKEINTRESOURCEW(resId),
-                             MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+        if (!UpdateResourceW(hUpd, RT_ICON, MAKEINTRESOURCEW(resId), kIconLang,
                              const_cast<char*>(icoBytes.constData() + entry.imageOffset),
                              entry.bytesInRes)) {
             ok = false;
@@ -1112,8 +1175,7 @@ void tryPatchPeIconWin(std::vector<uint8_t>& pe, const QByteArray& icoBytes) {
     }
 
     if (ok) {
-        ok = UpdateResourceW(hUpd, RT_GROUP_ICON, L"MAINICON",
-                             MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+        ok = UpdateResourceW(hUpd, RT_GROUP_ICON, L"MAINICON", kIconLang,
                              grpBuf.data(), static_cast<DWORD>(grpBuf.size())) != FALSE;
     }
 
@@ -1131,16 +1193,17 @@ void tryPatchPeIconWin(std::vector<uint8_t>& pe, const QByteArray& icoBytes) {
 #endif
 
 // ============================================================================
-// Resolve rundata + dxdata paths
+// Resolve self-contained rundata + dxdata paths (no external GM directory dependencies)
 // ============================================================================
 struct RunnerFiles {
     QString rundataPath;
     QString dxdataPath;
     QString runnerDir;
+    bool isExplicitOverride = false;
 };
 
-bool resolveRunnerFiles(ProjectDialect dialect, const CompileOptions& options, RunnerFiles& out, QString& errOut) {
-    auto tryDir = [&](const QString& dirPath) -> bool {
+bool resolveRunnerFiles(const CompileOptions& options, RunnerFiles& out, QString& errOut) {
+    auto tryDir = [&](const QString& dirPath, bool explicitOverride) -> bool {
         if (dirPath.isEmpty()) return false;
         const QDir d(dirPath);
         const QString rd = d.filePath(QStringLiteral("rundata"));
@@ -1151,12 +1214,13 @@ bool resolveRunnerFiles(ProjectDialect dialect, const CompileOptions& options, R
             out.rundataPath = QFileInfo(rd).absoluteFilePath();
             out.dxdataPath = QFileInfo(dx).absoluteFilePath();
             out.runnerDir = QFileInfo(rd).absolutePath();
+            out.isExplicitOverride = explicitOverride;
             return true;
         }
         return false;
     };
 
-    // 1. Explicit path from options (/rd=... or IDE settings)
+    // 1. Explicit path from options (/rd=... or IDE Preferences override)
     if (!options.gm8RunnerDataPath.isEmpty()) {
         const QFileInfo fi(options.gm8RunnerDataPath);
         if (fi.isFile()) {
@@ -1167,47 +1231,35 @@ bool resolveRunnerFiles(ProjectDialect dialect, const CompileOptions& options, R
                 out.rundataPath = fi.absoluteFilePath();
                 out.dxdataPath = QFileInfo(dx).absoluteFilePath();
                 out.runnerDir = fi.absolutePath();
+                out.isExplicitOverride = true;
                 return true;
             }
             errOut = QStringLiteral("Found rundata at '%1', but sibling 'dxdata' was not found at '%2'.")
                          .arg(fi.absoluteFilePath(), dx);
             return false;
         }
-        if (fi.isDir() && tryDir(fi.absoluteFilePath())) {
+        if (fi.isDir() && tryDir(fi.absoluteFilePath(), true)) {
             return true;
         }
     }
 
-    // 2. Fallback search locations (dialect-aware priority)
-    QStringList searchDirs;
+    // 2. Self-contained portable EXE-adjacent locations (unified GM 8.2 runner in runtime/gm8/)
     const QString appDir = QCoreApplication::applicationDirPath();
-    const QString cwd = QDir::currentPath();
-#ifdef Q_OS_WIN
-    const QString roaming = qEnvironmentVariable("APPDATA");
-    const QString gm82AppData = roaming.isEmpty() ? QString() : QDir(roaming).filePath(QStringLiteral("GameMaker8.2"));
-#else
-    const QString gm82AppData;
-#endif
-
-    if (dialect == ProjectDialect::GM82) {
-        if (!gm82AppData.isEmpty()) searchDirs << gm82AppData;
-    }
-    searchDirs << appDir
-               << QDir(appDir).filePath(QStringLiteral("gm8_runtime"))
-               << QDir(appDir).filePath(QStringLiteral("../analysis/GameMaker 8.1"))
-               << QDir(cwd).filePath(QStringLiteral("analysis/GameMaker 8.1"));
-    if (dialect != ProjectDialect::GM82 && !gm82AppData.isEmpty()) {
-        searchDirs << gm82AppData;
-    }
+    const QStringList searchDirs = {
+        Gm8ExtensionManager::ideGm8RuntimeDir(),
+        QDir(appDir).filePath(QStringLiteral("gm8_runtime")),
+        appDir,
+    };
 
     for (const QString& d : searchDirs) {
-        if (tryDir(d)) {
+        if (tryDir(d, false)) {
             return true;
         }
     }
 
-    errOut = QStringLiteral("Unable to locate GM 8.x runner data files ('rundata' and 'dxdata'). "
-                            "Pass /rd=<gm8_dir> or configure the GM 8.x installation path in Preferences.");
+    errOut = QStringLiteral("Unable to locate GM 8.x runner files ('rundata' and 'dxdata'). "
+                            "Place them in '%1' or configure a custom path in File -> Preferences -> Runtime.")
+                 .arg(QDir::toNativeSeparators(Gm8ExtensionManager::ideGm8RuntimeDir()));
     return false;
 }
 
@@ -1334,7 +1386,7 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
     // 1. Locate & load rundata + dxdata
     RunnerFiles runner;
     QString runnerErr;
-    if (!resolveRunnerFiles(project.dialect, options, runner, runnerErr)) {
+    if (!resolveRunnerFiles(options, runner, runnerErr)) {
         res.diagnostics.append({DiagnosticSeverity::Error, QString(), 0, 0, runnerErr});
         return res;
     }
@@ -1363,10 +1415,16 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
                 .arg(isGm82Runner ? 811 : 541));
     }
 
-    // Optional PE icon & VS_VERSION_INFO patching
+    // PE icon & VS_VERSION_INFO patching (falls back to authentic GM8 default red-ball icon if project has none)
 #ifdef Q_OS_WIN
-    if (!project.gm8Settings.iconBytes.isEmpty()) {
-        tryPatchPeIconWin(pe, project.gm8Settings.iconBytes);
+    {
+        QByteArray icoBytes = project.gm8Settings.iconBytes;
+        if (icoBytes.isEmpty()) {
+            icoBytes = loadGm8DefaultAssetBytes(QStringLiteral("icons/app_gm8.ico"));
+        }
+        if (!icoBytes.isEmpty()) {
+            tryPatchPeIconWin(pe, icoBytes);
+        }
     }
 #endif
     patchPeVersionInfo(pe, project.gm8Settings);
@@ -1403,49 +1461,34 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
         return res;
     }
 
-    // 3. Resolve GM 8.x extension packages (.ged + .dat) recursively
-    QVector<GedPackage> resolvedExtensions;
+    // 3. Resolve GM 8.x extension packages (.ged + .dat) recursively from portable IDE / project extensions
+    QVector<ResolvedExeExtension> resolvedExtensions;
     if (!project.gm8ExtensionPackages.isEmpty()) {
-        const QStringList extSearchDirs = {
-            QDir(QFileInfo(project.filePath).absolutePath()).filePath(QStringLiteral("extensions")),
-            QDir(runner.runnerDir).filePath(QStringLiteral("extensions")),
-        };
-
-        QSet<QString> visited;
-        QStringList queue = project.gm8ExtensionPackages;
-        int32_t nextFuncId = 1;
-
-        for (int qi = 0; qi < queue.size(); ++qi) {
-            const QString pkgName = queue[qi].trimmed();
-            if (pkgName.isEmpty() || visited.contains(pkgName.toLower())) {
-                continue;
-            }
-            visited.insert(pkgName.toLower());
-
-            bool found = false;
-            for (const QString& dir : extSearchDirs) {
-                const QString ged = QDir(dir).filePath(pkgName + QStringLiteral(".ged"));
-                const QString dat = QDir(dir).filePath(pkgName + QStringLiteral(".dat"));
-                if (QFileInfo::exists(ged) && QFileInfo::exists(dat)) {
-                    GedPackage pkg;
-                    if (loadGedPackage(ged, dat, pkg, nextFuncId)) {
-                        for (const QString& dep : pkg.uses) {
-                            if (!visited.contains(dep.trimmed().toLower())) {
-                                queue.append(dep.trimmed());
-                            }
-                        }
-                        resolvedExtensions.append(std::move(pkg));
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if (!found) {
-                res.diagnostics.append({DiagnosticSeverity::Error, pkgName, 0, 0,
-                                        QStringLiteral("Cannot locate GM 8.x extension package '%1' (.ged/.dat) in %2")
-                                            .arg(pkgName, extSearchDirs.join(QStringLiteral(", ")))});
+        QVector<Gm8ExtensionPackage> pkgs;
+        QString extErr;
+        QString missingPkg;
+        const QString explicitRunnerDir = runner.isExplicitOverride ? runner.runnerDir : QString();
+        if (!Gm8ExtensionManager::resolveRecursive(project.gm8ExtensionPackages,
+                                                   project.filePath,
+                                                   explicitRunnerDir,
+                                                   pkgs,
+                                                   &extErr,
+                                                   &missingPkg)) {
+            res.diagnostics.append({DiagnosticSeverity::Error, missingPkg, 0, 0, extErr});
+            return res;
+        }
+        resolvedExtensions.reserve(pkgs.size());
+        for (auto& pkg : pkgs) {
+            QFile df(pkg.datPath);
+            if (!df.open(QIODevice::ReadOnly)) {
+                res.diagnostics.append({DiagnosticSeverity::Error, pkg.name, 0, 0,
+                                        QStringLiteral("Failed to read extension payload: %1").arg(pkg.datPath)});
                 return res;
             }
+            ResolvedExeExtension re;
+            re.datBytes = df.readAll();
+            re.pkg = std::move(pkg);
+            resolvedExtensions.append(std::move(re));
         }
     }
 
@@ -1726,9 +1769,90 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
     }
 
     // 5.3 Constants (sub_696744, forExe=1)
-    inner.u32(800);
-    inner.u32(static_cast<uint32_t>(project.macros.size()));
+    // In GM 8.2 projects, also synthesize <roomName>_<HEXHASH> = <instId> constants
+    // for any room instance hash names referenced in GML code (exact match to gm82save/src/compiler.rs).
+    QVector<MacroEntry> compiledConstants;
+    if (project.dialect == ProjectDialect::GM82 || isGm82Runner) {
+        static const QRegularExpression kInstHashRx(QStringLiteral("[A-Za-z0-9_]+_([0-9A-F]{8})"));
+        QSet<QString> referencedHashes;
+        auto scanText = [&](const QString& text) {
+            if (text.size() < 10 || !text.contains(QLatin1Char('_'))) return;
+            auto it = kInstHashRx.globalMatch(text);
+            while (it.hasNext()) {
+                referencedHashes.insert(it.next().captured(1));
+            }
+        };
+
+        for (int i = 0; i < roomSlots; ++i) {
+            if (const auto* rm = project.rooms.atSlot(i)) {
+                scanText(rm->creationCode);
+                for (const auto& inst : rm->instances) {
+                    scanText(inst.creationCode);
+                }
+            }
+        }
+        for (int i = 0; i < objSlots; ++i) {
+            if (const auto* obj = project.objects.atSlot(i)) {
+                for (const auto& ev : obj->events) {
+                    for (const auto& act : ev.actions) {
+                        for (const auto& arg : act.arguments) {
+                            scanText(arg.value);
+                        }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < project.timelines.slotCount(); ++i) {
+            if (const auto* tl = project.timelines.atSlot(i)) {
+                for (const auto& m : tl->moments) {
+                    for (const auto& act : m.actions) {
+                        for (const auto& arg : act.arguments) {
+                            scanText(arg.value);
+                        }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < project.scripts.slotCount(); ++i) {
+            if (const auto* sc = project.scripts.atSlot(i)) {
+                scanText(sc->code);
+            }
+        }
+        for (int i = 0; i < project.triggers.slotCount(); ++i) {
+            if (const auto* tr = project.triggers.atSlot(i)) {
+                scanText(tr->condition);
+            }
+        }
+        for (const auto& m : project.macros) {
+            scanText(m.value);
+        }
+
+        if (!referencedHashes.isEmpty()) {
+            for (int i = 0; i < roomSlots; ++i) {
+                const auto* rm = project.rooms.atSlot(i);
+                if (!rm) continue;
+                for (const auto& inst : rm->instances) {
+                    if (inst.id == 0) continue;
+                    QString hex = inst.name;
+                    if (hex.startsWith(QStringLiteral("inst_"), Qt::CaseInsensitive)) {
+                        hex = hex.mid(5);
+                    }
+                    hex = hex.toUpper();
+                    if (hex.size() == 8 && referencedHashes.contains(hex)) {
+                        compiledConstants.append({rm->name + QLatin1Char('_') + hex, QString::number(inst.id)});
+                    }
+                }
+            }
+        }
+    }
+    compiledConstants.reserve(compiledConstants.size() + project.macros.size());
     for (const auto& m : project.macros) {
+        compiledConstants.append(m);
+    }
+
+    inner.u32(800);
+    inner.u32(static_cast<uint32_t>(compiledConstants.size()));
+    for (const auto& m : compiledConstants) {
         inner.str(m.name);
         inner.str(m.value);
     }
@@ -1965,7 +2089,7 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
     // 5.17 GM 8.2 runner pre-computed object event & collision dispatch table
     std::mt19937 rng(static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch() ^ (project.gameId * 2654435761u)));
     if (isGm82Runner) {
-        // Resolve parent chains & descendants for all object slots
+        // Resolve parent chains for all object slots
         std::vector<int> parentSlot(static_cast<size_t>(objSlots), -1);
         for (int i = 0; i < objSlots; ++i) {
             if (const auto* obj = project.objects.atSlot(i)) {
@@ -1978,50 +2102,33 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
             }
         }
 
-        auto isAncestorOrSelf = [&](int anc, int node) -> bool {
-            int cur = node;
-            int guard = 0;
-            while (cur >= 0 && cur < objSlots && guard++ < objSlots) {
-                if (cur == anc) return true;
-                cur = parentSlot[static_cast<size_t>(cur)];
-            }
-            return false;
-        };
-
-        // Collect inherited effective events per object slot
+        // Collect inherited effective events per object slot (exact match to gm82save/src/save_exe.rs)
         std::array<int, 12> subCounts = {
             1, 1, 13, 17, 0, 129, 129, 129, 1, 129, 129, project.triggers.slotCount()
         };
         std::array<QMap<int, QVector<int>>, 12> eventObjs;
-        QVector<QPair<int, int>> collisionPairs;
-        QSet<quint64> collisionSeen;
+        std::vector<QSet<int>> directCollisions(static_cast<size_t>(objSlots));
 
         for (int oi = 0; oi < objSlots; ++oi) {
             if (!project.objects.hasSlot(oi)) continue;
-            // Walk self + ancestor chain
+            if (const auto* obj = project.objects.atSlot(oi)) {
+                for (const auto& ev : obj->events) {
+                    if (ev.eventType == 4 && !ev.actions.isEmpty()) {
+                        const int targetIdx = project.objects.indexOfName(ev.eventObjName);
+                        if (targetIdx >= 0) {
+                            directCollisions[static_cast<size_t>(oi)].insert(targetIdx);
+                        }
+                    }
+                }
+            }
+            // Walk self + ancestor chain for non-collision events
             QSet<quint64> evSeen;
             int cur = oi;
             int guard = 0;
             while (cur >= 0 && cur < objSlots && guard++ < objSlots) {
                 if (const auto* curObj = project.objects.atSlot(cur)) {
                     for (const auto& ev : curObj->events) {
-                        if (ev.actions.isEmpty() || ev.eventType < 0 || ev.eventType > 11) continue;
-                        if (ev.eventType == 4) {
-                            const int targetIdx = project.objects.indexOfName(ev.eventObjName);
-                            if (targetIdx < 0) continue;
-                            // Expand target to target + all descendants of target
-                            for (int cand = 0; cand < objSlots; ++cand) {
-                                if (!project.objects.hasSlot(cand)) continue;
-                                if (isAncestorOrSelf(targetIdx, cand)) {
-                                    const quint64 pairKey = (static_cast<quint64>(oi) << 32) | static_cast<quint32>(cand);
-                                    if (!collisionSeen.contains(pairKey)) {
-                                        collisionSeen.insert(pairKey);
-                                        collisionPairs.append({oi, cand});
-                                    }
-                                }
-                            }
-                            continue;
-                        }
+                        if (ev.actions.isEmpty() || ev.eventType < 0 || ev.eventType > 11 || ev.eventType == 4) continue;
                         int sub = ev.eventNumb;
                         if (ev.eventType == 11) {
                             sub = project.triggers.indexOfName(ev.triggerName);
@@ -2037,6 +2144,34 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
                     }
                 }
                 cur = parentSlot[static_cast<size_t>(cur)];
+            }
+        }
+
+        auto objHasInheritedCollisionWith = [&](int objIdx, int targetIdx) -> bool {
+            int curTarget = targetIdx;
+            int tGuard = 0;
+            while (curTarget >= 0 && curTarget < objSlots && tGuard++ < objSlots) {
+                int curObj = objIdx;
+                int oGuard = 0;
+                while (curObj >= 0 && curObj < objSlots && oGuard++ < objSlots) {
+                    if (directCollisions[static_cast<size_t>(curObj)].contains(curTarget)) {
+                        return true;
+                    }
+                    curObj = parentSlot[static_cast<size_t>(curObj)];
+                }
+                curTarget = parentSlot[static_cast<size_t>(curTarget)];
+            }
+            return false;
+        };
+
+        QVector<QPair<int, int>> collisionPairs;
+        for (int oi = 0; oi < objSlots; ++oi) {
+            if (!project.objects.hasSlot(oi)) continue;
+            for (int other = oi; other < objSlots; ++other) {
+                if (!project.objects.hasSlot(other)) continue;
+                if (objHasInheritedCollisionWith(oi, other) || objHasInheritedCollisionWith(other, oi)) {
+                    collisionPairs.append({oi, other});
+                }
             }
         }
 
@@ -2104,11 +2239,14 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
     exe.b32(options.debugMode);
     exe.i32(0);
 
-    // WAD payload: Global Game Settings (sub_709974, forExe=1)
+    // WAD payload: Global Game Settings (sub_709974 + gm82save/src/compiler.rs, forExe=1)
     {
-        exe.u32(800);
-        Gm8Writer sw(512);
         const auto& gs = project.gm8Settings;
+        // GM 8.2 runner checks settings version >= 820 (gm82save writes 825) to read trailing
+        // [webgl=0, swap_creation_events=true] right after uninitBits, and expects vsync as a boolean.
+        const bool writeGm82SwapCreation = isGm82Runner && gs.swapCreationEvents;
+        exe.u32(writeGm82SwapCreation ? 825u : 800u);
+        Gm8Writer sw(512);
         sw.b32(options.noFullscreen ? false : gs.fullscreen);
         sw.b32(gs.interpolatePixels);
         sw.b32(gs.dontDrawBorder);
@@ -2122,11 +2260,7 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
         sw.i32(gs.resolution);
         sw.i32(gs.frequency);
         sw.b32(gs.dontShowButtons);
-        uint32_t vsyncFlags = gs.vsync ? 1u : 0u;
-        if (project.dialect == ProjectDialect::GM82 && gs.swapCreationEvents) {
-            vsyncFlags |= 0x80u;
-        }
-        sw.u32(vsyncFlags);
+        sw.b32(gs.vsync);
         sw.b32(gs.disableScreensaver);
         sw.b32(gs.f4FullscreenToggle);
         sw.b32(gs.f1HelpMenu);
@@ -2137,15 +2271,23 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
         sw.i32(gs.priority);
         sw.b32(gs.freezeOnLoseFocus);
 
-        // Progress bar & splash image (exact forExe=1 layout)
+        // Progress bar & splash image (exact sub_709974 forExe=1 layout)
         const bool showProgress = (gs.loadingBarMode > 0);
         sw.b32(showProgress);
         if (gs.loadingBarMode == 1) {
-            // Default loading bar: synthesize clean back/front BMPs
-            const QByteArray backBmp = makeSolidBarBmp(256, 16, qRgb(64, 64, 64), qRgb(32, 32, 32));
-            const QByteArray frontBmp = makeSolidBarBmp(256, 16, qRgb(48, 128, 48), qRgb(76, 175, 80));
-            writeSettingsBitmap(sw, backBmp, zlibLevel);
-            writeSettingsBitmap(sw, frontBmp, zlibLevel);
+            // Exact authentic GM 8.1 TOptionForm DefaultBackImage & DefaultFrontImage
+            QByteArray backImg = loadGm8DefaultAssetBytes(QStringLiteral(
+                "imagelists/gm81/_pictures/TOptionForm_OptionForm_TPageControl_PageControl1_TTabSheet_TabSheet4_TGroupBox_GroupBox2_TGroupBox_GroupBox4_TImage_DefaultBackImage_Picture_Data.png"));
+            QByteArray frontImg = loadGm8DefaultAssetBytes(QStringLiteral(
+                "imagelists/gm81/_pictures/TOptionForm_OptionForm_TPageControl_PageControl1_TTabSheet_TabSheet4_TGroupBox_GroupBox2_TGroupBox_GroupBox4_TImage_DefaultFrontImage_Picture_Data.png"));
+            if (backImg.isEmpty()) {
+                backImg = makeGradientBarBmp(100, 20, qRgb(92, 92, 92), qRgb(255, 255, 255));
+            }
+            if (frontImg.isEmpty()) {
+                frontImg = makeGradientBarBmp(100, 20, qRgb(204, 0, 0), qRgb(255, 232, 232));
+            }
+            writeSettingsBitmap(sw, backImg, zlibLevel);
+            writeSettingsBitmap(sw, frontImg, zlibLevel);
         } else if (gs.loadingBarMode == 2) {
             writeSettingsBitmap(sw, gs.loadingBarBackPng, zlibLevel);
             writeSettingsBitmap(sw, gs.loadingBarFrontPng, zlibLevel);
@@ -2154,7 +2296,10 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
         if (gs.customLoadImage && !gs.loadImageBytes.isEmpty()) {
             writeSettingsBitmap(sw, gs.loadImageBytes, zlibLevel);
         } else {
-            sw.b32(false);
+            // Exact GM 8.1 sub_709974 behavior: when customLoadImage==false, embed DefaultLoadImage ("loading... please wait")
+            const QByteArray defLoadImg = loadGm8DefaultAssetBytes(QStringLiteral(
+                "imagelists/gm81/_pictures/TOptionForm_OptionForm_TPageControl_PageControl1_TTabSheet_TabSheet4_TGroupBox_GroupBox2_TImage_DefaultLoadImage_Picture_Data.png"));
+            writeSettingsBitmap(sw, defLoadImg, zlibLevel);
         }
 
         sw.b32(gs.loadTransparent);
@@ -2168,6 +2313,10 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
         if (gs.zeroUninitializedVars) uninitBits |= 1u;
         if (gs.errorOnUninitializedArgs) uninitBits |= 2u;
         sw.u32(uninitBits);
+        if (writeGm82SwapCreation) {
+            sw.u32(0u);   // webgl (0)
+            sw.b32(true); // swap_creation_events: run instance Creation Code after Create events
+        }
         // forExe=1 skips author, version, info, version quad, company..description, buildTimestamp
         exe.zlibBlock(sw.buffer(), zlibLevel);
     }

@@ -119,6 +119,13 @@ ActionParamsDialog::ActionParamsDialog(const ActionData& action,
             m_whoObject->setChecked(true);
             m_whoNameEdit->setText(action.whoName);
         }
+        const bool showObjPicker = m_whoObject->isChecked();
+        m_whoNameEdit->setVisible(showObjPicker);
+        whoMenuBtn->setVisible(showObjPicker);
+        connect(m_whoObject, &QRadioButton::toggled, this, [this, whoMenuBtn](bool on) {
+            m_whoNameEdit->setVisible(on);
+            whoMenuBtn->setVisible(on);
+        });
     } else {
         auto* titleLbl = new QLabel(title, body);
         titleLbl->setGeometry(48, 22, 248, 20);

@@ -83,8 +83,11 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
     connect(m_actFind, &QAction::triggered, this, &CodeActionEditorForm::onToggleFindPanel);
     m_toolBar->addSeparator();
 
-    QAction* actCheck = m_toolBar->addAction(skin.toolbarIcon(17), tr("Check"));
-    connect(actCheck, &QAction::triggered, this, &CodeActionEditorForm::onCheckSyntax);
+    m_actCheck = m_toolBar->addAction(skin.toolbarIcon(17), tr("Syntax Check"));
+    m_actCheck->setCheckable(true);
+    m_actCheck->setChecked(settings.checkCodeWhileTyping);
+    m_actCheck->setToolTip(tr("Toggle real-time syntax checking"));
+    connect(m_actCheck, &QAction::toggled, this, &CodeActionEditorForm::onToggleSyntaxCheck);
 
     m_actComplete = m_toolBar->addAction(skin.toolbarIcon(50), tr("Code Completion"));
     m_actComplete->setCheckable(true);
@@ -127,10 +130,20 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
             m_whoNameEdit->setText(initialWhoName);
         }
 
+        auto syncWhoPickerVisibility = [this]() {
+            const bool show = m_whoObject && m_whoObject->isChecked();
+            if (m_whoNameEdit) m_whoNameEdit->setVisible(show);
+            if (m_whoMenuBtn) m_whoMenuBtn->setVisible(show);
+        };
+        syncWhoPickerVisibility();
+
         connect(m_whoMenuBtn, &QToolButton::clicked, this, &CodeActionEditorForm::onChooseObjectPopup);
-        connect(m_whoSelf, &QRadioButton::toggled, this, [this]() { setDirty(true); });
-        connect(m_whoOther, &QRadioButton::toggled, this, [this]() { setDirty(true); });
-        connect(m_whoObject, &QRadioButton::toggled, this, [this]() { setDirty(true); });
+        connect(m_whoSelf, &QRadioButton::toggled, this, [this](bool on) { if (on) setDirty(true); });
+        connect(m_whoOther, &QRadioButton::toggled, this, [this](bool on) { if (on) setDirty(true); });
+        connect(m_whoObject, &QRadioButton::toggled, this, [this, syncWhoPickerVisibility](bool on) {
+            syncWhoPickerVisibility();
+            if (on) setDirty(true);
+        });
 
         topLay->addWidget(whoPanel, 0);
     }
@@ -266,6 +279,11 @@ QString CodeActionEditorForm::resultWhoName() const {
 void CodeActionEditorForm::applySkinAndSettings(const AppSettings& settings) {
     m_settings = settings;
     setSkipClosePrompt(settings.noPromptClosingCodeEditor);
+    if (m_actCheck) {
+        m_actCheck->blockSignals(true);
+        m_actCheck->setChecked(settings.checkCodeWhileTyping);
+        m_actCheck->blockSignals(false);
+    }
     m_editor->applyPaletteAndFont(SkinManager::instance().codePalette(), settings);
     if (m_fontPtLabel) {
         m_fontPtLabel->setText(QStringLiteral("%1 pt").arg(qMax(6, settings.codeFontSize)));
@@ -323,6 +341,8 @@ bool CodeActionEditorForm::onProjectResourceDeleted(ResourceCategory cat, const 
             m_whoSelf->setChecked(true);
             m_whoSelf->blockSignals(false);
         }
+        m_whoNameEdit->setVisible(false);
+        if (m_whoMenuBtn) m_whoMenuBtn->setVisible(false);
     }
     return false;
 }
@@ -438,18 +458,20 @@ void CodeActionEditorForm::onSaveToFile() {
     }
 }
 
-void CodeActionEditorForm::onCheckSyntax() {
-    m_editor->runSyntaxCheckNow();
-    const auto& errs = m_editor->syntaxErrors();
-    if (m_errorBar) m_errorBar->setErrors(errs);
-    if (errs.isEmpty()) {
-        VclMessageBox::information(this, tr("Syntax Check"), tr("No syntax errors found."));
-        return;
+void CodeActionEditorForm::onToggleSyntaxCheck(bool enabled) {
+    if (m_editor) {
+        m_editor->setSyntaxCheckEnabled(enabled);
     }
-    const auto& first = errs.first();
-    m_editor->jumpToLineColumn(first.line, first.column);
-    VclMessageBox::warning(this, tr("Syntax Error"),
-                           tr("ERROR at line %1 pos %2: %3").arg(first.line).arg(first.column).arg(first.message));
+    if (m_errorBar) {
+        m_errorBar->setErrors((enabled && m_editor) ? m_editor->syntaxErrors() : QVector<GmlSyntaxError>{});
+    }
+}
+
+void CodeActionEditorForm::onProjectResourceUpdated(ResourceCategory cat, const QString&) {
+    if (m_editor &&
+        (cat == ResourceCategory::Extensions || cat == ResourceCategory::Macros || cat == ResourceCategory::Scripts)) {
+        m_editor->refreshProjectSymbols();
+    }
 }
 
 void CodeActionEditorForm::onToggleFindPanel() {

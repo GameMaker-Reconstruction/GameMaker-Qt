@@ -290,6 +290,23 @@ QMenuBar {
     background-color: #F0F0F0;
     color: #000000;
     border-bottom: 1px solid #C8C8C8;
+    padding: 1px 2px;
+}
+QMenuBar::item {
+    background: transparent;
+    color: #000000;
+    padding: 2px 6px;
+    border: 1px solid transparent;
+}
+QMenuBar::item:selected {
+    background-color: #E5F3FF;
+    color: #000000;
+    border: 1px solid #99D1FF;
+}
+QMenuBar::item:pressed {
+    background-color: #CCE8FF;
+    color: #000000;
+    border: 1px solid #66B5FF;
 }
 QToolBar {
     background-color: #F0F0F0;
@@ -392,31 +409,6 @@ QMenuBar::item:selected, QMenuBar::item:pressed {
     background-color: %2;
     color: %6;
     border: 1px solid #D0D0D0;
-}
-QMenu {
-    background-color: %1;
-    color: %4;
-    border: 1px solid #C8C8C8;
-    padding: 2px 1px;
-}
-QMenu::item {
-    padding: 3px 20px 3px 6px;
-    margin: 0px 1px;
-}
-QMenu::icon {
-    padding-left: 4px;
-}
-QMenu::item:selected {
-    background-color: #3E4652;
-    color: #FFFFFF;
-}
-QMenu::item:disabled {
-    color: #888888;
-}
-QMenu::separator {
-    height: 1px;
-    background-color: #C0C0C0;
-    margin: 3px 6px 3px 26px;
 }
 QToolBar {
     background-color: %1;
@@ -749,10 +741,7 @@ QIcon SkinManager::iconById(int id) const {
 
 QIcon SkinManager::toolbarIcon(int toolbarImageIndex) const {
     if (!m_isDark) {
-        // GM8 classic skin uses GM8.dll (1..332)
-        if (toolbarImageIndex == 51) {
-            return iconById(332);
-        }
+        // GM8 classic skin uses GM8.dll (1..337); toolbar index 51 maps directly to 73.png (Shader)
         return iconById(22 + toolbarImageIndex);
     }
 

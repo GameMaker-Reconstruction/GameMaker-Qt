@@ -175,6 +175,8 @@ void MainWindow::buildCentralWorkspace() {
 
     connect(m_workspace, &WorkspaceWindowManager::openWindowsChanged,
             this, &MainWindow::onRebuildWindowMenu);
+    connect(m_workspace, &WorkspaceWindowManager::dirtyStateChanged,
+            this, &MainWindow::updateWindowTitle);
 
     connect(m_resourceTree, &ResourceTreeWidget::createResourceRequested,
             this, &MainWindow::onCreateResource);
@@ -635,6 +637,7 @@ void MainWindow::buildToolbar() {
     };
 
     auto* targetHost = new QWidget(m_mainToolBar);
+    targetHost->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     auto* targetLay = new QHBoxLayout(targetHost);
     targetLay->setContentsMargins(4, 0, 4, 0);
     targetLay->setSpacing(6);
@@ -682,10 +685,13 @@ void MainWindow::buildToolbar() {
     m_mainToolBar->addWidget(spacer);
 
     auto* kbHost = new QWidget(m_mainToolBar);
+    kbHost->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     auto* kbLay = new QHBoxLayout(kbHost);
     kbLay->setContentsMargins(4, 0, 4, 0);
     kbLay->setSpacing(4);
-    kbLay->addWidget(new QLabel(tr("Knowledge Base:"), kbHost));
+    auto* kbLbl = new QLabel(tr("Knowledge Base:"), kbHost);
+    kbLbl->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    kbLay->addWidget(kbLbl);
     m_kbSearchEdit = new QLineEdit(kbHost);
     m_kbSearchEdit->setFixedSize(172, 19);
     m_kbSearchEdit->setToolTip(tr("Search Knowledgebase"));
@@ -704,8 +710,8 @@ void MainWindow::applyDialectToUi() {
     m_actExtensionPackages->setVisible(!m_profile.hasEmbeddedExtensions);
     m_actMacrosOrConstants->setText(m_profile.hasMacros ? tr("Define Macros...") : tr("Define &Constants..."));
 
-    m_actStop->setVisible(m_profile.hasConfigsAndTargets);
-    m_actClean->setVisible(m_profile.hasConfigsAndTargets);
+    m_actStop->setVisible(true);
+    m_actClean->setVisible(true);
     m_actTargetGroup->setVisible(m_profile.hasConfigsAndTargets);
     m_actKbGroup->setVisible(m_profile.hasConfigsAndTargets);
 
@@ -1034,12 +1040,8 @@ void MainWindow::createProjectBackup(const QString& sourceProjectPath, const QSt
 bool MainWindow::prepareProjectForBuild(bool createBackup) {
     syncAllTreesToProject();
 
-    if (!m_project.filePath.isEmpty() && m_project.dirty) {
-        if (!saveProjectToPath(m_project.filePath)) {
-            return false;
-        }
-    }
-
+    // Compilation runs directly from an in-memory Project snapshot (including live un-committed
+    // editor edits), so never overwrite the user's project file on disk before running/building.
     if (createBackup && m_settings.enableBackupOnCompile && !m_project.filePath.isEmpty()) {
         createProjectBackup(m_project.filePath, QStringLiteral("compile"));
     }
@@ -1365,8 +1367,12 @@ void MainWindow::updateWindowTitle() {
             projName = tr("Untitled");
         }
     }
-    const QString dirtyMark = m_project.dirty ? QStringLiteral("*") : QString();
+    const bool isModified = m_project.dirty || (m_workspace && m_workspace->hasDirtyEditors());
+    const QString dirtyMark = isModified ? QStringLiteral("*") : QString();
     setWindowTitle(QStringLiteral("%1%2 - GameMaker: Qt").arg(projName, dirtyMark));
+    if (m_titleBar) {
+        m_titleBar->update();
+    }
 }
 
 void MainWindow::onNewProject(ProjectDialect dialect) {
@@ -2734,10 +2740,11 @@ void MainWindow::onOpenSpecialNode(ResourceCategory cat) {
     }
 
     if (cat == ResourceCategory::Extensions) {
-        Gm8ExtensionPackagesDialog dlg(m_project.gm8ExtensionPackages, this);
+        Gm8ExtensionPackagesDialog dlg(m_project.gm8ExtensionPackages, m_project.filePath, this);
         if (dlg.exec() == QDialog::Accepted) {
             m_project.gm8ExtensionPackages = dlg.resultActivePackages();
             m_project.dirtyState.settingsDirty = true;
+            m_workspace->notifyResourceUpdated(ResourceCategory::Extensions, QString());
             markProjectDirty();
         }
         return;

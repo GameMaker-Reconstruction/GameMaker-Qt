@@ -281,16 +281,14 @@ ObjectEditorForm::ObjectEditorForm(const QString& resourceKey,
     // Bottom Panel3 (exact TObjectForm.json Anchors: Children top+stretch max 100px, ShowInfo/OK bottom!)
     auto* botBlock = new ObjectLeftBottomPanel(leftCol);
 
-    if (m_hasPhysics) {
-        botBlock->childrenLabel = new QLabel(tr("Children:"), botBlock);
-        m_childrenList = new QListWidget(botBlock);
-        botBlock->childrenList = m_childrenList;
-        connect(m_childrenList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
-            if (it && it->data(Qt::UserRole).toBool()) {
-                emit openResourceRequested(ResourceCategory::Objects, it->text());
-            }
-        });
-    }
+    botBlock->childrenLabel = new QLabel(tr("Children:"), botBlock);
+    m_childrenList = new QListWidget(botBlock);
+    botBlock->childrenList = m_childrenList;
+    connect(m_childrenList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
+        if (it && it->data(Qt::UserRole).toBool()) {
+            emit openResourceRequested(ResourceCategory::Objects, it->text());
+        }
+    });
 
     auto* showInfoBtn = new QPushButton(skin.toolbarIcon(38), tr("Show &Information"), botBlock);
     botBlock->showInfoBtn = showInfoBtn;
@@ -479,6 +477,9 @@ ObjectEditorForm::ObjectEditorForm(const QString& resourceKey,
     connect(m_persistentCheck, &QCheckBox::toggled, this, [this]() { setDirty(true); });
 
     connect(m_eventList, &QListWidget::currentRowChanged, this, &ObjectEditorForm::onEventSelectionChanged);
+    connect(m_eventList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        if (item) onEventDoubleClicked(m_eventList->row(item));
+    });
     connect(m_eventList, &QWidget::customContextMenuRequested, this, &ObjectEditorForm::onEventsContextMenu);
     connect(addEvBtn, &QPushButton::clicked, this, &ObjectEditorForm::onAddEvent);
     connect(delEvBtn, &QPushButton::clicked, this, &ObjectEditorForm::onDeleteEvent);
@@ -703,6 +704,22 @@ void ObjectEditorForm::onEventSelectionChanged(int row) {
     } else {
         m_actionList->setActions({});
     }
+}
+
+void ObjectEditorForm::onEventDoubleClicked(int row) {
+    if (row < 0 || row >= m_working.events.size()) return;
+    if (m_currentEventIdx != row) {
+        m_eventList->setCurrentRow(row);
+    }
+    const auto& actions = m_actionList->actions();
+    for (int i = 0; i < actions.size(); ++i) {
+        if (actions[i].libId == 1 && actions[i].id == 603) {
+            m_actionList->setCurrentRow(i);
+            launchCodeActionEditor(i);
+            return;
+        }
+    }
+    onInsertPaletteAction(1, 603, actions.size());
 }
 
 void ObjectEditorForm::onAddEvent() {

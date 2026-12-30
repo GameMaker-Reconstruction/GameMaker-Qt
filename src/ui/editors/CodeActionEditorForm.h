@@ -55,6 +55,7 @@ public:
     int liveOverlayPriority() const override { return 10; }
     void applyLiveEditsTo(Project& snapshot) const override;
     void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    void onProjectResourceUpdated(ResourceCategory cat, const QString& name) override;
     bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
 
     // Convenience modal wrapper for modal parent dialogs (TriggerEditorDialog, InstanceOrderDialog)
@@ -72,7 +73,7 @@ protected:
 private slots:
     void onLoadFromFile();
     void onSaveToFile();
-    void onCheckSyntax();
+    void onToggleSyntaxCheck(bool enabled);
     void onToggleFindPanel();
     void onChooseObjectPopup();
     void onUpdateCursorStatus();
@@ -89,6 +90,7 @@ private:
 
     QToolBar* m_toolBar = nullptr;
     QAction* m_actFind = nullptr;
+    QAction* m_actCheck = nullptr;
     QAction* m_actComplete = nullptr;
 
     QRadioButton* m_whoSelf = nullptr;

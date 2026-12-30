@@ -1,4 +1,5 @@
 #include "core/ActionLibrary.h"
+#include "core/Gm8ExtensionManager.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -161,6 +162,9 @@ void ActionLibraryRegistry::ensureLoaded(ProjectDialect dialect) {
     ds.loaded = true;
     const QString sub = (dialect == ProjectDialect::GMS14) ? QStringLiteral("gms") : QStringLiteral("gm8");
     loadDirectory(findResourcesLibDir(sub), ds);
+    if (dialect != ProjectDialect::GMS14) {
+        loadDirectory(Gm8ExtensionManager::ideExtensionsDir(), ds);
+    }
 }
 
 const QVector<ActionTab>& ActionLibraryRegistry::tabs(ProjectDialect dialect) {

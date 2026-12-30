@@ -331,6 +331,9 @@ void GlobalGameSettingsDialog::buildGm8Ui() {
 
     m_gm8SoftwareVertex = new QCheckBox(tr("Force Software &Vertex Processing"), g1);
     m_gm8SoftwareVertex->setGeometry(16, 350, 337, 17);
+    if (m_dialect == ProjectDialect::GM82) {
+        m_gm8SoftwareVertex->setVisible(false);
+    }
     tabs->addTab(tabGfx, tr("&Graphics"));
 
     // --- Tab 2: Resolution ---
@@ -512,9 +515,14 @@ void GlobalGameSettingsDialog::buildGm8Ui() {
     m_gm8IconPreview = new QLabel(gl);
     m_gm8IconPreview->setGeometry(80, 288, 32, 32);
     m_gm8IconPreview->setFrameStyle(QFrame::Panel | QFrame::Sunken);
-    if (!m_gm8.iconBytes.isEmpty()) {
+    m_gm8IconPreview->setAlignment(Qt::AlignCenter);
+    {
         QPixmap pm;
-        pm.loadFromData(m_gm8.iconBytes);
+        if (!m_gm8.iconBytes.isEmpty()) {
+            pm.loadFromData(m_gm8.iconBytes);
+        } else {
+            pm = QIcon(skin.resourcesRoot() + QStringLiteral("/icons/app_gm8.ico")).pixmap(32, 32);
+        }
         if (!pm.isNull()) m_gm8IconPreview->setPixmap(pm.scaled(30, 30, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
     auto* chgIconBtn = new QPushButton(tr("C&hange Icon"), gl);
@@ -560,11 +568,11 @@ void GlobalGameSettingsDialog::buildGm8Ui() {
     m_gm8ArgErr->setGeometry(16, 111, 330, 17);
     m_gm8ArgErr->setChecked(m_gm8.errorOnUninitializedArgs);
     if (m_dialect == ProjectDialect::GM82) {
-        m_gm8SwapCreate = new QCheckBox(tr("Swap room creation code and instance creation events (GM 8.2)"), ge);
+        m_gm8SwapCreate = new QCheckBox(tr("Run instance Creation Code after Create events"), ge);
         m_gm8SwapCreate->setGeometry(16, 136, 350, 17);
         m_gm8SwapCreate->setChecked(m_gm8.swapCreationEvents);
     }
-    tabs->addTab(tabErr, tr("&Errors"));
+    tabs->addTab(tabErr, m_dialect == ProjectDialect::GM82 ? tr("&Code Options") : tr("&Errors"));
 
     // --- Tab 6: Info ---
     auto* tabInfo = new QWidget();

@@ -77,9 +77,11 @@ ScriptEditorForm::ScriptEditorForm(const QString& resourceKey,
     connect(m_actFind, &QAction::triggered, this, &ScriptEditorForm::onToggleFindPanel);
     m_toolBar->addSeparator();
 
-    QAction* actCheck = m_toolBar->addAction(skin.toolbarIcon(17), tr("Check"));
-    actCheck->setToolTip(tr("Check the script for syntax errors"));
-    connect(actCheck, &QAction::triggered, this, &ScriptEditorForm::onCheckSyntax);
+    m_actCheck = m_toolBar->addAction(skin.toolbarIcon(17), tr("Syntax Check"));
+    m_actCheck->setCheckable(true);
+    m_actCheck->setChecked(settings.checkCodeWhileTyping);
+    m_actCheck->setToolTip(tr("Toggle real-time syntax checking"));
+    connect(m_actCheck, &QAction::toggled, this, &ScriptEditorForm::onToggleSyntaxCheck);
 
     m_actComplete = m_toolBar->addAction(skin.toolbarIcon(50), tr("Code Completion"));
     m_actComplete->setCheckable(true);
@@ -276,6 +278,7 @@ CodeEditorWidget* ScriptEditorForm::createTabEditor(const QString& initialCode) 
     auto* ed = new CodeEditorWidget(m_editorStack);
     ed->configure(m_settings, m_project ? m_project->dialect : ProjectDialect::GMS14, CodeLanguage::Gml, m_project);
     ed->setAutoCompletionEnabled(m_actComplete ? m_actComplete->isChecked() : m_settings.showAutoCompletion);
+    ed->setSyntaxCheckEnabled(m_actCheck ? m_actCheck->isChecked() : m_settings.checkCodeWhileTyping);
     ed->setPlainText(initialCode);
 
     connect(ed, &CodeEditorWidget::findShortcutRequested, this, [this, ed]() {
@@ -341,7 +344,8 @@ void ScriptEditorForm::rebuildTabsFromCode(const QString& primaryName, const QSt
     }
     m_syncingTab = false;
     if (m_errorBar) {
-        if (m_settings.checkCodeWhileTyping && !m_tabs.isEmpty() && m_tabs[0].editor) {
+        const bool checkOn = m_actCheck ? m_actCheck->isChecked() : m_settings.checkCodeWhileTyping;
+        if (checkOn && !m_tabs.isEmpty() && m_tabs[0].editor) {
             m_tabs[0].editor->runSyntaxCheckNow();
             m_errorBar->setErrors(m_tabs[0].editor->syntaxErrors());
         } else {
@@ -422,7 +426,7 @@ void ScriptEditorForm::onCurrentTabChanged(int index) {
     if (auto* ed = m_tabs[index].editor) {
         if (m_insLabel) m_insLabel->setText(ed->overwriteMode() ? tr("OVR") : tr("INS"));
         if (m_errorBar) {
-            if (m_settings.checkCodeWhileTyping) {
+            if (ed->isSyntaxCheckEnabled()) {
                 ed->runSyntaxCheckNow();
             }
             m_errorBar->setErrors(ed->syntaxErrors());
@@ -492,6 +496,11 @@ void ScriptEditorForm::onCloseSubScriptTab(int index) {
 void ScriptEditorForm::applySkinAndSettings(const AppSettings& settings) {
     m_settings = settings;
     setSkipClosePrompt(settings.noPromptClosingCodeEditor);
+    if (m_actCheck) {
+        m_actCheck->blockSignals(true);
+        m_actCheck->setChecked(settings.checkCodeWhileTyping);
+        m_actCheck->blockSignals(false);
+    }
     for (const auto& t : m_tabs) {
         if (t.editor) {
             t.editor->applyPaletteAndFont(SkinManager::instance().codePalette(), settings);
@@ -601,34 +610,17 @@ void ScriptEditorForm::onSaveToFile() {
     }
 }
 
-void ScriptEditorForm::onCheckSyntax() {
+void ScriptEditorForm::onToggleSyntaxCheck(bool enabled) {
     for (int i = 0; i < m_tabs.size(); ++i) {
-        auto* ed = m_tabs[i].editor;
-        if (!ed) continue;
-        ed->setResourceName(m_tabs[i].name);
-        ed->runSyntaxCheckNow();
-        const auto& errs = ed->syntaxErrors();
-        if (!errs.isEmpty()) {
-            m_tabBar->setCurrentIndex(i);
-            if (m_errorBar) m_errorBar->setErrors(errs);
-            const auto& first = errs.first();
-            ed->jumpToLineColumn(first.line, first.column);
-            const QString msg = (m_tabs.size() > 1)
-                                    ? tr("[%1] ERROR at line %2 pos %3: %4")
-                                          .arg(m_tabs[i].name)
-                                          .arg(first.line)
-                                          .arg(first.column)
-                                          .arg(first.message)
-                                    : tr("ERROR at line %1 pos %2: %3")
-                                          .arg(first.line)
-                                          .arg(first.column)
-                                          .arg(first.message);
-            VclMessageBox::warning(this, tr("Syntax Error"), msg);
-            return;
+        if (auto* ed = m_tabs[i].editor) {
+            ed->setResourceName(m_tabs[i].name);
+            ed->setSyntaxCheckEnabled(enabled);
         }
     }
-    if (m_errorBar) m_errorBar->setErrors({});
-    VclMessageBox::information(this, tr("Syntax Check"), tr("No syntax errors found."));
+    if (m_errorBar) {
+        auto* curEd = currentEditor();
+        m_errorBar->setErrors((enabled && curEd) ? curEd->syntaxErrors() : QVector<GmlSyntaxError>{});
+    }
 }
 
 void ScriptEditorForm::onToggleFindPanel() {
@@ -700,6 +692,14 @@ void ScriptEditorForm::onProjectResourceRenamed(ResourceCategory cat,
         }
         setWindowTitle(tr("Script: %1").arg(newName));
         setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Scripts)).arg(newName));
+    }
+}
+
+void ScriptEditorForm::onProjectResourceUpdated(ResourceCategory cat, const QString&) {
+    if (cat == ResourceCategory::Extensions || cat == ResourceCategory::Macros || cat == ResourceCategory::Scripts) {
+        for (const auto& tab : m_tabs) {
+            if (tab.editor) tab.editor->refreshProjectSymbols();
+        }
     }
 }
 

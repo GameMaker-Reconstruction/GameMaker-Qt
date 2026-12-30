@@ -5,6 +5,7 @@
 #include <QPainterPath>
 #include <QStyleOptionButton>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionMenuItem>
 #include <QStyleOptionProgressBar>
 #include <QStyleOptionSlider>
 #include <QStyleOptionSpinBox>
@@ -88,6 +89,23 @@ void GmProxyStyle::drawPrimitive(PrimitiveElement element,
                                  const QStyleOption* option,
                                  QPainter* painter,
                                  const QWidget* widget) const {
+    // Dark theme QMenu panel & 1px frame (rendered in proxy style so QMenu::item
+    // always reserves a consistent left icon gutter matching Win32 / GMS 1.4)
+    if (m_skin && m_skin->isDarkSkin()) {
+        if (element == PE_PanelMenu) {
+            painter->fillRect(option->rect, m_skin->colors().menuBackground);
+            return;
+        }
+        if (element == PE_FrameMenu) {
+            painter->save();
+            painter->setPen(QColor(0xC8, 0xC8, 0xC8));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRect(option->rect.adjusted(0, 0, -1, -1));
+            painter->restore();
+            return;
+        }
+    }
+
     if (!m_skin || !m_skin->bitmaps().loaded) {
         QProxyStyle::drawPrimitive(element, option, painter, widget);
         return;
@@ -254,30 +272,194 @@ void GmProxyStyle::drawControl(ControlElement element,
                                const QStyleOption* option,
                                QPainter* painter,
                                const QWidget* widget) const {
-    if (!m_skin || !m_skin->bitmaps().loaded) {
-    // Dark VCLSkin ComboBox text label (cohesive dark #151515 field + light text)
-    if (element == CE_ComboBoxLabel && m_skin && m_skin->isDarkSkin()) {
-        if (const auto* cb = qstyleoption_cast<const QStyleOptionComboBox*>(option)) {
-            QRect editRect = subControlRect(CC_ComboBox, cb, SC_ComboBoxEditField, widget);
-            painter->save();
-            int textX = editRect.x() + 4;
-            if (!cb->currentIcon.isNull()) {
-                const QSize isz = cb->iconSize.isValid() ? cb->iconSize : QSize(16, 16);
-                const QPixmap pm = cb->currentIcon.pixmap(isz, (cb->state & State_Enabled) ? QIcon::Normal : QIcon::Disabled);
-                if (!pm.isNull()) {
-                    painter->drawPixmap(textX, editRect.y() + (editRect.height() - pm.height()) / 2, pm);
-                    textX += pm.width() + 4;
-                }
-            }
-            painter->setPen((cb->state & State_Enabled) ? m_skin->colors().textPrimary : QColor(120, 120, 120));
-            const QRect textRect(textX, editRect.y(), qMax(0, editRect.right() - textX - 2), editRect.height());
-            painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, cb->currentText);
-            painter->restore();
+    // Dark theme QMenu empty area & menu items:
+    // Always reserve a consistent left icon/check column (even for menus without icons,
+    // such as the Scripts menu) so text and separators align identically to classic GM / Win32.
+    if (m_skin && m_skin->isDarkSkin()) {
+        if (element == CE_MenuEmptyArea) {
+            painter->fillRect(option->rect, m_skin->colors().menuBackground);
             return;
+        }
+        if (element == CE_MenuItem) {
+            if (const auto* mi = qstyleoption_cast<const QStyleOptionMenuItem*>(option)) {
+                painter->save();
+                const QRect r = mi->rect;
+                painter->fillRect(r, m_skin->colors().menuBackground);
+
+                if (mi->menuItemType == QStyleOptionMenuItem::Scroller) {
+                    const bool enabled = (mi->state & State_Enabled);
+                    const bool selected = enabled && (mi->state & State_Selected);
+                    if (selected) {
+                        painter->fillRect(r.adjusted(1, 0, -1, 0), QColor(0x3E, 0x46, 0x52));
+                    }
+                    const int cx = r.center().x();
+                    const int cy = r.center().y();
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(enabled ? m_skin->colors().textPrimary : QColor(0x88, 0x88, 0x88));
+                    QPolygon tri;
+                    if (mi->state & State_DownArrow) {
+                        tri << QPoint(cx - 4, cy - 2) << QPoint(cx + 4, cy - 2) << QPoint(cx, cy + 2);
+                    } else {
+                        tri << QPoint(cx - 4, cy + 2) << QPoint(cx + 4, cy + 2) << QPoint(cx, cy - 2);
+                    }
+                    painter->drawPolygon(tri);
+                    painter->restore();
+                    return;
+                }
+
+                const int iconCol = qMax(26, mi->maxIconWidth + 10);
+                constexpr int kRightCol = 20;
+
+                if (mi->menuItemType == QStyleOptionMenuItem::Separator) {
+                    const int cy = r.center().y();
+                    if (!mi->text.isEmpty()) {
+                        QFont sf = mi->font;
+                        sf.setBold(true);
+                        painter->setFont(sf);
+                        painter->setPen(QColor(0xB0, 0xB0, 0xB0));
+                        const QRect tr(r.x() + iconCol, r.y(), qMax(0, r.width() - iconCol - 6), r.height());
+                        painter->drawText(tr, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, mi->text);
+                        const int tw = QFontMetrics(sf).horizontalAdvance(mi->text);
+                        const int lx = r.x() + iconCol + tw + 6;
+                        if (lx < r.right() - 5) {
+                            painter->setPen(QColor(0x9A, 0x9A, 0x9A));
+                            painter->drawLine(lx, cy, r.right() - 5, cy);
+                        }
+                    } else {
+                        painter->setPen(QColor(0xA8, 0xA8, 0xA8));
+                        painter->drawLine(r.x() + iconCol, cy, r.right() - 5, cy);
+                    }
+                    painter->restore();
+                    return;
+                }
+
+                if (mi->menuItemType == QStyleOptionMenuItem::EmptyArea) {
+                    painter->restore();
+                    return;
+                }
+
+                const bool enabled = (mi->state & State_Enabled);
+                const bool selected = enabled && (mi->state & State_Selected);
+
+                if (selected) {
+                    painter->fillRect(r.adjusted(1, 0, -1, 0), QColor(0x3E, 0x46, 0x52));
+                }
+
+                const QRect gutterRect(r.x() + 2, r.y(), iconCol - 4, r.height());
+
+                // Left icon or check/radio indicator
+                if (!mi->icon.isNull()) {
+                    if (mi->checkType != QStyleOptionMenuItem::NotCheckable && mi->checked) {
+                        const QRect chkBox(gutterRect.center().x() - 9, gutterRect.center().y() - 9, 19, 19);
+                        painter->fillRect(chkBox, QColor(0x2A, 0x32, 0x3C));
+                        painter->setPen(m_skin->colors().accent);
+                        painter->drawRect(chkBox.adjusted(0, 0, -1, -1));
+                    }
+                    const int iconDim = qMin(qMax(16, mi->maxIconWidth), qMax(16, r.height() - 4));
+                    const QIcon::Mode mode = !enabled ? QIcon::Disabled : (selected ? QIcon::Active : QIcon::Normal);
+                    const QIcon::State st = mi->checked ? QIcon::On : QIcon::Off;
+                    const QPixmap pm = mi->icon.pixmap(QSize(iconDim, iconDim), mode, st);
+                    if (!pm.isNull()) {
+                        const QSize lsz = pm.deviceIndependentSize().toSize();
+                        const int ix = gutterRect.x() + (gutterRect.width() - lsz.width()) / 2;
+                        const int iy = gutterRect.y() + (gutterRect.height() - lsz.height()) / 2;
+                        painter->drawPixmap(ix, iy, pm);
+                    }
+                } else if (mi->checkType != QStyleOptionMenuItem::NotCheckable && mi->checked) {
+                    const QColor chkCol = enabled ? QColor(0xE8, 0xE8, 0xE8) : QColor(0x88, 0x88, 0x88);
+                    const int cx = gutterRect.center().x();
+                    const int cy = gutterRect.center().y();
+                    if (mi->checkType == QStyleOptionMenuItem::Exclusive) {
+                        painter->setRenderHint(QPainter::Antialiasing, true);
+                        painter->setPen(Qt::NoPen);
+                        painter->setBrush(chkCol);
+                        painter->drawEllipse(QPointF(cx, cy), 2.5, 2.5);
+                    } else {
+                        painter->setRenderHint(QPainter::Antialiasing, true);
+                        QPen pen(chkCol, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+                        painter->setPen(pen);
+                        QPainterPath tick;
+                        tick.moveTo(cx - 4.0, cy + 0.0);
+                        tick.lineTo(cx - 1.2, cy + 3.0);
+                        tick.lineTo(cx + 4.2, cy - 3.0);
+                        painter->drawPath(tick);
+                    }
+                    painter->setRenderHint(QPainter::Antialiasing, false);
+                }
+
+                // Label + right-aligned shortcut
+                QFont f = mi->font;
+                if (mi->menuItemType == QStyleOptionMenuItem::DefaultItem) {
+                    f.setBold(true);
+                }
+                painter->setFont(f);
+                const QColor textCol = !enabled
+                                           ? QColor(0x88, 0x88, 0x88)
+                                           : (selected ? QColor(0xFF, 0xFF, 0xFF) : m_skin->colors().textPrimary);
+                painter->setPen(textCol);
+
+                QString label = mi->text;
+                QString shortcut;
+                const int tabIdx = mi->text.indexOf(QLatin1Char('\t'));
+                if (tabIdx >= 0) {
+                    label = mi->text.left(tabIdx);
+                    shortcut = mi->text.mid(tabIdx + 1);
+                }
+
+                const QFontMetrics fm(f);
+                const int shortcutSpace = shortcut.isEmpty() ? 0 : (fm.horizontalAdvance(shortcut) + 12);
+                const int labelW = qMax(0, r.width() - iconCol - kRightCol - shortcutSpace);
+                const QRect labelRect(r.x() + iconCol, r.y(), labelW, r.height());
+                int textFlags = Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine;
+                textFlags |= styleHint(SH_UnderlineShortcut, mi, widget) ? Qt::TextShowMnemonic : Qt::TextHideMnemonic;
+                painter->drawText(labelRect, textFlags, label);
+
+                if (!shortcut.isEmpty()) {
+                    const QRect scRect(r.x() + iconCol, r.y(), qMax(0, r.width() - iconCol - kRightCol), r.height());
+                    painter->drawText(scRect, Qt::AlignVCenter | Qt::AlignRight | Qt::TextSingleLine, shortcut);
+                }
+
+                // Submenu arrow
+                if (mi->menuItemType == QStyleOptionMenuItem::SubMenu) {
+                    const int ax = r.right() - 10;
+                    const int cy = r.center().y();
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(textCol);
+                    QPolygon tri;
+                    tri << QPoint(ax, cy - 4) << QPoint(ax + 4, cy) << QPoint(ax, cy + 4);
+                    painter->drawPolygon(tri);
+                }
+
+                painter->restore();
+                return;
+            }
         }
     }
 
-    QProxyStyle::drawControl(element, option, painter, widget);
+    if (!m_skin || !m_skin->bitmaps().loaded) {
+        // Dark VCLSkin ComboBox text label (cohesive dark #151515 field + light text)
+        if (element == CE_ComboBoxLabel && m_skin && m_skin->isDarkSkin()) {
+            if (const auto* cb = qstyleoption_cast<const QStyleOptionComboBox*>(option)) {
+                QRect editRect = subControlRect(CC_ComboBox, cb, SC_ComboBoxEditField, widget);
+                painter->save();
+                int textX = editRect.x() + 4;
+                if (!cb->currentIcon.isNull()) {
+                    const QSize isz = cb->iconSize.isValid() ? cb->iconSize : QSize(16, 16);
+                    const QPixmap pm = cb->currentIcon.pixmap(isz, (cb->state & State_Enabled) ? QIcon::Normal : QIcon::Disabled);
+                    if (!pm.isNull()) {
+                        painter->drawPixmap(textX, editRect.y() + (editRect.height() - pm.height()) / 2, pm);
+                        textX += pm.width() + 4;
+                    }
+                }
+                painter->setPen((cb->state & State_Enabled) ? m_skin->colors().textPrimary : QColor(120, 120, 120));
+                const QRect textRect(textX, editRect.y(), qMax(0, editRect.right() - textX - 2), editRect.height());
+                painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, cb->currentText);
+                painter->restore();
+                return;
+            }
+        }
+
+        QProxyStyle::drawControl(element, option, painter, widget);
         return;
     }
 
@@ -889,6 +1071,20 @@ int GmProxyStyle::pixelMetric(PixelMetric metric,
     if (metric == PM_SmallIconSize) {
         return 16;
     }
+    if (m_skin && m_skin->isDarkSkin()) {
+        if (metric == PM_MenuPanelWidth) {
+            return 1;
+        }
+        if (metric == PM_MenuHMargin) {
+            return 1;
+        }
+        if (metric == PM_MenuVMargin) {
+            return 2;
+        }
+        if (metric == PM_MenuDesktopFrameWidth) {
+            return 0;
+        }
+    }
     return QProxyStyle::pixelMetric(metric, option, widget);
 }
 
@@ -925,6 +1121,43 @@ QSize GmProxyStyle::sizeFromContents(ContentsType type,
                     return hasMenu ? QSize(34, 21) : QSize(23, 21);
                 }
             }
+        }
+    }
+    if (type == CT_MenuItem && m_skin && m_skin->isDarkSkin()) {
+        if (const auto* mi = qstyleoption_cast<const QStyleOptionMenuItem*>(option)) {
+            if (mi->menuItemType == QStyleOptionMenuItem::Separator) {
+                if (!mi->text.isEmpty()) {
+                    QFont sf = mi->font;
+                    sf.setBold(true);
+                    const QFontMetrics sfm(sf);
+                    const int iconCol = qMax(26, mi->maxIconWidth + 10);
+                    return QSize(iconCol + sfm.horizontalAdvance(mi->text) + 20, sfm.height() + 8);
+                }
+                return QSize(contentsSize.width(), 7);
+            }
+            if (mi->menuItemType == QStyleOptionMenuItem::Scroller) {
+                return QProxyStyle::sizeFromContents(type, option, contentsSize, widget);
+            }
+            QFont f = mi->font;
+            if (mi->menuItemType == QStyleOptionMenuItem::DefaultItem) {
+                f.setBold(true);
+            }
+            const QFontMetrics fm(f);
+            QString label = mi->text;
+            QString shortcut;
+            const int tabIdx = mi->text.indexOf(QLatin1Char('\t'));
+            if (tabIdx >= 0) {
+                label = mi->text.left(tabIdx);
+                shortcut = mi->text.mid(tabIdx + 1);
+            }
+            const int labelW = fm.boundingRect(QRect(), Qt::TextSingleLine | Qt::TextShowMnemonic, label).width();
+            const int iconCol = qMax(26, mi->maxIconWidth + 10);
+            // QMenu::updateActionRects() adds tabWidth (max shortcut width across the menu)
+            // on top of the returned item width, so only reserve the label-to-shortcut gap here.
+            const int shortcutGap = shortcut.isEmpty() ? 0 : 12;
+            constexpr int kRightCol = 20;
+            const int h = qMax(22, fm.height() + 6);
+            return QSize(iconCol + labelW + shortcutGap + kRightCol, h);
         }
     }
     return QProxyStyle::sizeFromContents(type, option, contentsSize, widget);

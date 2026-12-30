@@ -161,6 +161,9 @@ TimelineEditorForm::TimelineEditorForm(const QString& resourceKey,
     connect(infoBtn, &QPushButton::clicked, this, &TimelineEditorForm::onShowInformation);
 
     connect(m_momentList, &QListWidget::currentRowChanged, this, &TimelineEditorForm::onMomentSelectionChanged);
+    connect(m_momentList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        if (item) onMomentDoubleClicked(m_momentList->row(item));
+    });
     connect(m_actionList, &ActionListWidget::editActionRequested, this, &TimelineEditorForm::onEditAction);
     connect(m_actionList, &ActionListWidget::paletteActionDropped, this, &TimelineEditorForm::onInsertPaletteAction);
     connect(m_actionList, &ActionListWidget::actionsChanged, this, &TimelineEditorForm::onActionsModified);
@@ -208,6 +211,22 @@ void TimelineEditorForm::onMomentSelectionChanged(int row) {
     } else {
         m_actionList->setActions({});
     }
+}
+
+void TimelineEditorForm::onMomentDoubleClicked(int row) {
+    if (row < 0 || row >= m_working.moments.size()) return;
+    if (m_currentMomentIdx != row) {
+        m_momentList->setCurrentRow(row);
+    }
+    const auto& actions = m_actionList->actions();
+    for (int i = 0; i < actions.size(); ++i) {
+        if (actions[i].libId == 1 && actions[i].id == 603) {
+            m_actionList->setCurrentRow(i);
+            launchCodeActionEditor(i);
+            return;
+        }
+    }
+    onInsertPaletteAction(1, 603, actions.size());
 }
 
 void TimelineEditorForm::onAddMoment() {

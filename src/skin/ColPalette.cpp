@@ -79,20 +79,20 @@ QString ColPalette::slotName(int index) {
     case NormalText: return QCoreApplication::translate("ColPalette", "Normal Text");
     case Keywords: return QCoreApplication::translate("ColPalette", "Keywords");
     case Values: return QCoreApplication::translate("ColPalette", "Values");
-    case Comments: return QCoreApplication::translate("ColPalette", "Comments");
-    case Strings: return QCoreApplication::translate("ColPalette", "Strings");
+    case Comments: return QCoreApplication::translate("ColPalette", "Comment");
     case Constants: return QCoreApplication::translate("ColPalette", "Constants");
-    case Functions: return QCoreApplication::translate("ColPalette", "Functions");
     case BuiltInVars: return QCoreApplication::translate("ColPalette", "Built-in Variables");
+    case Functions: return QCoreApplication::translate("ColPalette", "Functions");
+    case ScriptNames: return QCoreApplication::translate("ColPalette", "Script Names");
     case ResourceNames: return QCoreApplication::translate("ColPalette", "Resource Names");
-    case Background: return QCoreApplication::translate("ColPalette", "Background");
+    case Background: return QCoreApplication::translate("ColPalette", "Background Colour");
     case CurrentLine: return QCoreApplication::translate("ColPalette", "Current Line");
-    case Selection: return QCoreApplication::translate("ColPalette", "Selection");
-    case LineNumbersText: return QCoreApplication::translate("ColPalette", "Line Numbers Text");
-    case LineNumbersBg: return QCoreApplication::translate("ColPalette", "Line Numbers Background");
-    case ErrorText: return QCoreApplication::translate("ColPalette", "Error Text");
-    case MatchedBracket: return QCoreApplication::translate("ColPalette", "Matched Bracket");
-    case FindHighlight: return QCoreApplication::translate("ColPalette", "Find Highlight");
+    case Selection: return QCoreApplication::translate("ColPalette", "Selection Colour");
+    case LineNumbersText: return QCoreApplication::translate("ColPalette", "Line Number Text");
+    case LineNumbersBg: return QCoreApplication::translate("ColPalette", "Line Number Background");
+    case ErrorLine: return QCoreApplication::translate("ColPalette", "Error Line Colour");
+    case SelectedLineNumber: return QCoreApplication::translate("ColPalette", "Selected Line Number");
+    case LineChanged: return QCoreApplication::translate("ColPalette", "Line Changed Colour");
     default: return {};
     }
 }

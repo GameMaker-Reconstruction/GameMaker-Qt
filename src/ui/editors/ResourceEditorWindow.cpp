@@ -23,7 +23,7 @@ bool ResourceEditorWindow::acceptAndClose() {
     if (!validateAndCommit()) {
         return false;
     }
-    m_dirty = false;
+    setDirty(false);
     m_forceClosing = true;
     emit committed(m_resourceKey);
     close();
@@ -31,7 +31,7 @@ bool ResourceEditorWindow::acceptAndClose() {
 }
 
 void ResourceEditorWindow::forceCloseWithoutPrompt() {
-    m_dirty = false;
+    setDirty(false);
     m_forceClosing = true;
     close();
 }

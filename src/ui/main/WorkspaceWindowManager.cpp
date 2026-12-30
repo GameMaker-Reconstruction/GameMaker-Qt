@@ -93,6 +93,11 @@ void WorkspaceWindowManager::trackEditor(ResourceEditorWindow* editor,
     QPointer<QMdiSubWindow> subPtr(mdiSub);
     QPointer<VclPopOutWindow> popPtr(popOut);
     ResourceEditorWindow* rawEditor = editor;
+    connect(editor, &ResourceEditorWindow::dirtyChanged, this, [this](bool) {
+        if (!m_destroying) {
+            emit dirtyStateChanged();
+        }
+    });
     connect(editor, &ResourceEditorWindow::editorClosed, this, [this, rawEditor, subPtr, popPtr](const QString& closedKey) {
         if (m_destroying) {
             return;
@@ -113,6 +118,7 @@ void WorkspaceWindowManager::trackEditor(ResourceEditorWindow* editor,
             popPtr->notifyContentClosed();
         }
         emit openWindowsChanged();
+        emit dirtyStateChanged();
     });
 
     connect(editor, &QObject::destroyed, this, [this, rawEditor]() {
@@ -130,10 +136,14 @@ void WorkspaceWindowManager::trackEditor(ResourceEditorWindow* editor,
         }
         if (removed) {
             emit openWindowsChanged();
+            emit dirtyStateChanged();
         }
     });
 
     emit openWindowsChanged();
+    if (editor->isDirty()) {
+        emit dirtyStateChanged();
+    }
 }
 
 void WorkspaceWindowManager::cascadeAllWindows() {
@@ -263,6 +273,15 @@ QList<ResourceEditorWindow*> WorkspaceWindowManager::openEditors() const {
         }
     }
     return list;
+}
+
+bool WorkspaceWindowManager::hasDirtyEditors() const {
+    for (const auto& entry : m_windows) {
+        if (entry.editor && entry.editor->isDirty()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void WorkspaceWindowManager::refreshSkinForSubWindows() {

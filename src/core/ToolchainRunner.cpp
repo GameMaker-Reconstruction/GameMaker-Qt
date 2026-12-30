@@ -1,4 +1,5 @@
 #include "core/ToolchainRunner.h"
+#include "core/Gm8ExtensionManager.h"
 #include "compiler/CompilerDriver.h"
 #include "formats/FontAtlasBaker.h"
 
@@ -171,9 +172,11 @@ QString ToolchainRunner::resolveGmsRunner(const AppSettings& settings, const QSt
         return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
     }
     QStringList searchDirs;
+    searchDirs << Gm8ExtensionManager::ideGmsRuntimeDir();
     if (!compilerPath.isEmpty()) {
         searchDirs << QFileInfo(compilerPath).absolutePath();
     }
+    searchDirs << QCoreApplication::applicationDirPath();
 #ifdef Q_OS_WIN
     const QStringList candidates = {QStringLiteral("Runner.exe")};
 #else
@@ -202,9 +205,11 @@ QString ToolchainRunner::resolveGmsDebugger(const AppSettings& settings, const Q
     if (!runner.isEmpty()) {
         searchDirs << QFileInfo(runner).absolutePath();
     }
+    searchDirs << Gm8ExtensionManager::ideGmsRuntimeDir();
     if (!compilerPath.isEmpty()) {
         searchDirs << QFileInfo(compilerPath).absolutePath();
     }
+    searchDirs << QCoreApplication::applicationDirPath();
     const QStringList candidates = {
         QStringLiteral("GMDebug/GMDebug.exe"),
         QStringLiteral("GMDebug.exe"),
@@ -604,7 +609,19 @@ void ToolchainRunner::onInProcessCompileFinished(quint64 generation, const compi
             m_stage = Stage::Running;
             emit statusChanged(m_activeRequest.mode == BuildMode::Debug ? tr("Debugging...") : tr("Running..."));
             m_runnerProc = new QProcess(this);
-            m_runnerProc->setWorkingDirectory(QFileInfo(m_buildOutputDir).absolutePath());
+            // Match official GM 8.0/8.1/8.2 IDE (sub_6D8984): run temp exe with working directory
+            // set to the project's folder so relative external data paths (e.g. data/) resolve cleanly.
+            QString runWorkDir;
+            if (!m_activeRequest.projectPath.isEmpty()) {
+                const QString projDir = QFileInfo(m_activeRequest.projectPath).absolutePath();
+                if (QDir(projDir).exists()) {
+                    runWorkDir = projDir;
+                }
+            }
+            if (runWorkDir.isEmpty()) {
+                runWorkDir = QFileInfo(m_buildOutputDir).absolutePath();
+            }
+            m_runnerProc->setWorkingDirectory(runWorkDir);
             m_runnerProc->setProgram(execProgram);
             m_runnerProc->setArguments(runArgs);
             connect(m_runnerProc, &QProcess::readyReadStandardOutput, this, [this]() {

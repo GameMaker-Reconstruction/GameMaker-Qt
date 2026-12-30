@@ -1,4 +1,5 @@
 #include "ui/code/GmlDictionary.h"
+#include "core/Gm8ExtensionManager.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -275,6 +276,16 @@ QStringList GmlDictionary::completionWords(ProjectDialect dialect, const Project
                 }
             }
         }
+        if (!project->gm8ExtensionPackages.isEmpty()) {
+            const Gm8ExtensionSymbols syms =
+                Gm8ExtensionManager::collectActiveSymbols(project->gm8ExtensionPackages, project->filePath);
+            for (const auto& fn : syms.functions) {
+                if (!fn.name.isEmpty()) all.insert(fn.name);
+            }
+            for (const QString& c : syms.constants) {
+                if (!c.isEmpty()) all.insert(c);
+            }
+        }
     }
 
     QStringList list(all.begin(), all.end());
@@ -357,6 +368,18 @@ QVector<GmlCompletionItem> GmlDictionary::completionItems(ProjectDialect dialect
                 for (const auto& c : ef.constants) {
                     put(c.name, QStringLiteral("macro"), QString(), CompletionKind::Macro);
                 }
+            }
+        }
+        if (!project->gm8ExtensionPackages.isEmpty()) {
+            const Gm8ExtensionSymbols syms =
+                Gm8ExtensionManager::collectActiveSymbols(project->gm8ExtensionPackages, project->filePath);
+            for (const auto& fn : syms.functions) {
+                const int p = fn.helpLine.indexOf(QLatin1Char('('));
+                const QString params = (p >= 0) ? fn.helpLine.mid(p).trimmed() : QStringLiteral("()");
+                put(fn.name, QStringLiteral("function"), params, CompletionKind::Function);
+            }
+            for (const QString& c : syms.constants) {
+                put(c, QStringLiteral("constant"), QString(), CompletionKind::Constant);
             }
         }
         for (const auto& m : project->macros) {

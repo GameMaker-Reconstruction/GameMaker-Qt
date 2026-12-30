@@ -70,6 +70,7 @@ private slots:
     void onShowObjectInformation();
 
     void onEventSelectionChanged(int row);
+    void onEventDoubleClicked(int row);
     void onAddEvent();
     void onChangeEvent();
     void onDeleteEvent();

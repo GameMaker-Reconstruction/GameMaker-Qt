@@ -40,9 +40,11 @@ public:
     void notifyResourceUpdated(ResourceCategory cat, const QString& name);
 
     QList<ResourceEditorWindow*> openEditors() const;
+    bool hasDirtyEditors() const;
 
 signals:
     void openWindowsChanged();
+    void dirtyStateChanged();
 
 private:
     void trackEditor(ResourceEditorWindow* editor, QMdiSubWindow* mdiSub, VclPopOutWindow* popOut);

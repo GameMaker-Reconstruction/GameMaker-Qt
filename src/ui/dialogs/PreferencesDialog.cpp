@@ -561,6 +561,7 @@ QWidget* PreferencesDialog::createRuntimeTab() {
     };
 
     addExeRow(gmsGrp, 24, tr("Windows Runner (Runner.exe):"), m_gmsRunnerEdit, tr("Select GMS Runner Executable"));
+    m_gmsRunnerEdit->setPlaceholderText(tr("Default: <IDE>/runtime/gms/Runner.exe (optional override...)"));
     addExeRow(gmsGrp, 56, tr("Debugger (GMDebug):"), m_gmsDebuggerEdit, tr("Select GMS Debugger Executable"));
 
     (new QLabel(tr("Extra Compiler Arguments:"), gmsGrp))->setGeometry(14, 90, 180, 15);
@@ -572,7 +573,7 @@ QWidget* PreferencesDialog::createRuntimeTab() {
     gm8Grp->setGeometry(13, 162, 575, 136);
 
     addExeRow(gm8Grp, 24, tr("GM 8.x Runner Data (rundata):"), m_gm8RunnerEdit, tr("Select GM 8.x rundata"), true);
-    m_gm8RunnerEdit->setPlaceholderText(tr("Auto-detect rundata (or browse...)"));
+    m_gm8RunnerEdit->setPlaceholderText(tr("Default: <IDE>/runtime/gm8/rundata (optional override...)"));
 
     (new QLabel(tr("Extra Compiler Arguments:"), gm8Grp))->setGeometry(14, 58, 180, 15);
     m_gm8ExtraArgsEdit = new QLineEdit(gm8Grp);

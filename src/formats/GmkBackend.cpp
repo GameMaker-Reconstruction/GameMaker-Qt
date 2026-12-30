@@ -633,7 +633,9 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
         gs.resolution = sr.i32();
         gs.frequency = sr.i32();
         gs.dontShowButtons = sr.b32();
-        gs.vsync = sr.b32();
+        const quint32 vsyncFlags = sr.u32();
+        gs.vsync = (vsyncFlags & 1u) != 0;
+        gs.swapCreationEvents = (vsyncFlags & 0x80000000u) != 0;
         gs.disableScreensaver = sr.b32();
         gs.f4FullscreenToggle = sr.b32();
         gs.f1HelpMenu = sr.b32();
@@ -1371,7 +1373,11 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
         sw.i32(gs.resolution);
         sw.i32(gs.frequency);
         sw.b32(gs.dontShowButtons);
-        sw.b32(gs.vsync);
+        quint32 vsyncFlags = gs.vsync ? 1u : 0u;
+        if (gs.swapCreationEvents) {
+            vsyncFlags |= 0x80000000u;
+        }
+        sw.u32(vsyncFlags);
         sw.b32(gs.disableScreensaver);
         sw.b32(gs.f4FullscreenToggle);
         sw.b32(gs.f1HelpMenu);

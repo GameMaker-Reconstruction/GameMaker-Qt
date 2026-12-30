@@ -1,10 +1,13 @@
 #include "ui/editors/ExtensionEditorForm.h"
+#include "core/Gm8ExtensionManager.h"
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
 #include "ui/editors/ImageProcessing.h"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGroupBox>
@@ -18,6 +21,8 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
+#include <QUrl>
+#include <QVBoxLayout>
 
 namespace gmide {
 
@@ -891,26 +896,261 @@ bool ExtensionEditorForm::onProjectResourceDeleted(ResourceCategory cat, const Q
     return (cat == ResourceCategory::Extensions && name == m_originalName);
 }
 
+namespace {
+
+void showGm8ExtensionHelpDialog(const Gm8ExtensionPackage& pkg, QWidget* parent) {
+    const QString helpPath = Gm8ExtensionManager::resolveHelpFilePath(pkg);
+    if (!helpPath.isEmpty() && QFileInfo::exists(helpPath)) {
+        if (QDesktopServices::openUrl(QUrl::fromLocalFile(helpPath))) {
+            return;
+        }
+    }
+
+    // Inline API reference fallback when no external help file is shipped with the extension
+    VclDialog dlg(parent, VclTitleBar::CloseOnly, true);
+    dlg.setWindowTitle(QObject::tr("Extension Help: %1").arg(pkg.name));
+    dlg.resize(520, 400);
+
+    auto* lay = new QVBoxLayout(dlg.contentWidget());
+    lay->setContentsMargins(8, 8, 8, 8);
+    lay->setSpacing(6);
+
+    auto* text = new QPlainTextEdit(&dlg);
+    text->setReadOnly(true);
+    text->setFont(QFont(QStringLiteral("Consolas"), 9));
+
+    QString doc;
+    doc += QStringLiteral("Package: %1").arg(pkg.name);
+    if (!pkg.version.isEmpty()) doc += QStringLiteral("  v%1").arg(pkg.version);
+    doc += QLatin1Char('\n');
+    if (!pkg.author.isEmpty()) doc += QStringLiteral("Author:  %1\n").arg(pkg.author);
+    if (!pkg.date.isEmpty()) doc += QStringLiteral("Date:    %1\n").arg(pkg.date);
+    if (!pkg.license.isEmpty()) doc += QStringLiteral("License: %1\n").arg(pkg.license);
+    if (!pkg.uses.isEmpty()) doc += QStringLiteral("Uses:    %1\n").arg(pkg.uses.join(QStringLiteral(", ")));
+    if (!pkg.info.isEmpty()) doc += QStringLiteral("\n%1\n").arg(pkg.info.trimmed());
+
+    int totalFuncs = 0;
+    int totalConsts = 0;
+    for (const auto& f : pkg.files) {
+        totalFuncs += f.functions.size();
+        totalConsts += f.constants.size();
+    }
+    doc += QStringLiteral("\n=== Files (%1) | Functions (%2) | Constants (%3) ===\n")
+               .arg(pkg.files.size())
+               .arg(totalFuncs)
+               .arg(totalConsts);
+
+    for (const auto& f : pkg.files) {
+        doc += QStringLiteral("\n[%1]\n").arg(f.filename);
+        for (const auto& fn : f.functions) {
+            if (fn.hidden) continue;
+            const QString sig = fn.helpLine.trimmed().isEmpty()
+                                    ? QStringLiteral("%1(...)").arg(fn.name)
+                                    : fn.helpLine.trimmed();
+            doc += QStringLiteral("  func   %1\n").arg(sig);
+        }
+        for (const auto& c : f.constants) {
+            if (c.hidden) continue;
+            doc += QStringLiteral("  const  %1 = %2\n").arg(c.name, c.value);
+        }
+    }
+    text->setPlainText(doc);
+    lay->addWidget(text, 1);
+
+    auto* closeBtn = new QPushButton(QObject::tr("Close"), &dlg);
+    closeBtn->setFixedSize(84, 25);
+    QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    lay->addWidget(closeBtn, 0, Qt::AlignRight);
+    dlg.exec();
+}
+
+} // namespace
+
+// ============================================================================
+// Exact 1:1 TExtInstallForm (281x281 client) - Install / Import GM 8.x Extensions
+// ============================================================================
+Gm8ExtensionInstallDialog::Gm8ExtensionInstallDialog(QWidget* parent)
+    : VclDialog(parent, VclTitleBar::CloseOnly, false) {
+    setWindowTitle(tr("Installing Extension Packages"));
+    setClientFixedSize(281, 281);
+    auto* body = contentWidget();
+    auto& skin = SkinManager::instance();
+
+    auto* lbl = new QLabel(tr("Installed packages:"), body);
+    lbl->setGeometry(8, 8, 160, 13);
+    lbl->setFont(SkinManager::uiFont(true));
+
+    m_extList = new QListWidget(body);
+    m_extList->setGeometry(11, 24, 161, 249);
+    m_extList->setToolTip(tr("Packages installed in %1")
+                              .arg(QDir::toNativeSeparators(Gm8ExtensionManager::ideExtensionsDir())));
+
+    auto* installBtn = new QPushButton(tr("Install"), body);
+    installBtn->setGeometry(183, 24, 90, 25);
+    installBtn->setToolTip(tr("Install .gex or .ged+.dat extension packages into the IDE extensions directory"));
+    installBtn->setIcon(skin.dfmGlyph(QStringLiteral("TExtInstallForm_ExtInstallForm_TBitBtn_InstallBtn_Glyph_Data.png")));
+
+    auto* uninstallBtn = new QPushButton(tr("Uninstall"), body);
+    uninstallBtn->setGeometry(183, 64, 90, 25);
+    uninstallBtn->setToolTip(tr("Uninstall the selected extension package from the IDE extensions directory"));
+    uninstallBtn->setIcon(skin.dfmGlyph(QStringLiteral("TExtInstallForm_ExtInstallForm_TBitBtn_UninstallBtn_Glyph_Data.png")));
+
+    auto* importDirBtn = new QPushButton(tr("Import Dir"), body);
+    importDirBtn->setGeometry(183, 128, 90, 25);
+    importDirBtn->setToolTip(tr("Batch import all .gex and .ged+.dat packages from a folder"));
+    importDirBtn->setIcon(skin.dfmGlyph(QStringLiteral("TExtInstallForm_ExtInstallForm_TBitBtn_FindMoreBtn_Glyph_Data.png")));
+
+    auto* helpBtn = new QPushButton(tr("Help"), body);
+    helpBtn->setGeometry(183, 208, 90, 25);
+    helpBtn->setToolTip(tr("Display the help file or function list for the selected package"));
+    helpBtn->setIcon(skin.dfmGlyph(QStringLiteral("TExtInstallForm_ExtInstallForm_TBitBtn_HelpBtn_Glyph_Data.png")));
+
+    auto* okBtn = new QPushButton(tr("OK"), body);
+    okBtn->setGeometry(184, 247, 89, 25);
+    okBtn->setToolTip(tr("Close the form"));
+    okBtn->setIcon(skin.dfmGlyph(QStringLiteral("TExtInstallForm_ExtInstallForm_TBitBtn_OKBtn_Glyph_Data.png")));
+    okBtn->setDefault(true);
+
+    connect(installBtn, &QPushButton::clicked, this, &Gm8ExtensionInstallDialog::onInstallPackages);
+    connect(uninstallBtn, &QPushButton::clicked, this, &Gm8ExtensionInstallDialog::onUninstallSelected);
+    connect(importDirBtn, &QPushButton::clicked, this, &Gm8ExtensionInstallDialog::onImportDirectory);
+    connect(helpBtn, &QPushButton::clicked, this, &Gm8ExtensionInstallDialog::onShowHelp);
+    connect(okBtn, &QPushButton::clicked, this, &QDialog::accept);
+
+    refreshInstalledList();
+}
+
+void Gm8ExtensionInstallDialog::refreshInstalledList(const QString& selectName) {
+    m_extList->clear();
+    const QVector<Gm8ExtensionPackage> installed = Gm8ExtensionManager::listAvailablePackages();
+    int selectRow = -1;
+    for (int i = 0; i < installed.size(); ++i) {
+        m_extList->addItem(installed[i].name);
+        if (!selectName.isEmpty() && installed[i].name.compare(selectName, Qt::CaseInsensitive) == 0) {
+            selectRow = i;
+        }
+    }
+    if (selectRow >= 0) {
+        m_extList->setCurrentRow(selectRow);
+    } else if (m_extList->count() > 0) {
+        m_extList->setCurrentRow(0);
+    }
+}
+
+void Gm8ExtensionInstallDialog::onInstallPackages() {
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this,
+        tr("Install Extension Packages"),
+        {},
+        tr("GameMaker Extension Packages (*.gex *.ged);;GEX Installers (*.gex);;Extension Definitions (*.ged);;All Files (*.*)"));
+    if (paths.isEmpty()) return;
+
+    QString lastInstalled;
+    QStringList errors;
+    int installedCount = 0;
+
+    for (const QString& p : paths) {
+        QString name;
+        QString err;
+        const bool isGex = p.endsWith(QStringLiteral(".gex"), Qt::CaseInsensitive);
+        bool ok = false;
+        if (isGex) {
+            ok = Gm8ExtensionManager::installGexFile(p, &name, &err, true);
+        } else {
+            ok = Gm8ExtensionManager::installGedFile(p, &name, &err, true);
+        }
+        if (ok) {
+            ++installedCount;
+            lastInstalled = name;
+            m_modified = true;
+        } else {
+            errors.append(QStringLiteral("%1: %2").arg(QFileInfo(p).fileName(), err));
+        }
+    }
+
+    refreshInstalledList(lastInstalled);
+    if (!errors.isEmpty()) {
+        VclMessageBox::warning(this, tr("Install Extension Packages"),
+                               tr("Installed %1 package(s), with %2 error(s):\n\n%3")
+                                   .arg(installedCount)
+                                   .arg(errors.size())
+                                   .arg(errors.join(QLatin1Char('\n'))));
+    }
+}
+
+void Gm8ExtensionInstallDialog::onImportDirectory() {
+    const QString dir = QFileDialog::getExistingDirectory(
+        this,
+        tr("Select Folder Containing .gex or .ged/.dat Extensions"));
+    if (dir.isEmpty()) return;
+
+    QStringList imported;
+    QStringList errors;
+    const int count = Gm8ExtensionManager::importFromDirectory(dir, &imported, &errors, true);
+    if (count > 0) {
+        m_modified = true;
+        refreshInstalledList(imported.last());
+    }
+    if (count == 0 && errors.isEmpty()) {
+        VclMessageBox::information(this, tr("Import Extension Directory"),
+                                   tr("No .gex or .ged+.dat extension packages were found in:\n%1")
+                                       .arg(QDir::toNativeSeparators(dir)));
+    } else if (!errors.isEmpty()) {
+        VclMessageBox::warning(this, tr("Import Extension Directory"),
+                               tr("Imported %1 package(s) into '%2'.\n\nSkipped / failed (%3):\n%4")
+                                   .arg(count)
+                                   .arg(QDir::toNativeSeparators(Gm8ExtensionManager::ideExtensionsDir()))
+                                   .arg(errors.size())
+                                   .arg(errors.mid(0, 12).join(QLatin1Char('\n'))));
+    } else {
+        VclMessageBox::information(this, tr("Import Extension Directory"),
+                                   tr("Successfully imported %1 extension package(s) into:\n%2")
+                                       .arg(count)
+                                       .arg(QDir::toNativeSeparators(Gm8ExtensionManager::ideExtensionsDir())));
+    }
+}
+
+void Gm8ExtensionInstallDialog::onUninstallSelected() {
+    auto* item = m_extList->currentItem();
+    if (!item) return;
+    const QString pkgName = item->text();
+    const auto ans = VclMessageBox::question(
+        this,
+        tr("Uninstall Extension Package"),
+        tr("Uninstall extension package '%1' from the IDE extensions folder?").arg(pkgName));
+    if (ans != QMessageBox::Yes) return;
+
+    QString err;
+    if (!Gm8ExtensionManager::uninstallPackage(pkgName, &err)) {
+        VclMessageBox::warning(this, tr("Uninstall Extension Package"), err);
+        return;
+    }
+    m_modified = true;
+    refreshInstalledList();
+}
+
+void Gm8ExtensionInstallDialog::onShowHelp() {
+    auto* item = m_extList->currentItem();
+    if (!item) return;
+    Gm8ExtensionPackage pkg;
+    if (Gm8ExtensionManager::findPackage(item->text(), {}, {}, pkg)) {
+        showGm8ExtensionHelpDialog(pkg, this);
+    }
+}
+
 // ============================================================================
 // Exact 1:1 TExtensionForm (402x473 client) - GM 8.0 / 8.1 / 8.2 Extension Packages
 // ============================================================================
-Gm8ExtensionPackagesDialog::Gm8ExtensionPackagesDialog(const QStringList& activePackages, QWidget* parent)
+Gm8ExtensionPackagesDialog::Gm8ExtensionPackagesDialog(const QStringList& activePackages,
+                                                       const QString& projectFilePath,
+                                                       QWidget* parent)
     : VclDialog(parent, VclTitleBar::CloseOnly, false),
+      m_projectFilePath(projectFilePath),
       m_active(activePackages) {
     setWindowTitle(tr("Extension Packages"));
     setClientFixedSize(402, 473);
     auto* body = contentWidget();
     auto& skin = SkinManager::instance();
-
-    // Seed classic GM8 standard packages if not already active
-    const QStringList defaults = {
-        QStringLiteral("GM Windows Dialogs"),
-        QStringLiteral("GM Printing"),
-        QStringLiteral("GM Transitions"),
-    };
-    for (const QString& d : defaults) {
-        if (!m_active.contains(d)) m_available.append(d);
-    }
 
     (new QLabel(tr("Active packages:"), body))->setGeometry(8, 8, 120, 13);
     (new QLabel(tr("Available packages:"), body))->setGeometry(232, 8, 120, 13);
@@ -963,56 +1203,197 @@ Gm8ExtensionPackagesDialog::Gm8ExtensionPackagesDialog(const QStringList& active
     instBtn->setGeometry(296, 440, 97, 25);
     instBtn->setIcon(skin.dfmGlyph(QStringLiteral("TExtensionForm_ExtensionForm_TBitBtn_InstallBtn_Glyph_Data.png")));
 
-    connect(addBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_availList->currentRow();
-        if (r >= 0 && r < m_available.size()) {
-            m_active.append(m_available.takeAt(r));
-            refreshLists();
-        }
+    connect(addBtn, &QPushButton::clicked, this, &Gm8ExtensionPackagesDialog::onAddSelected);
+    connect(remBtn, &QPushButton::clicked, this, &Gm8ExtensionPackagesDialog::onRemoveSelected);
+    connect(m_availList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) { onAddSelected(); });
+    connect(m_usedList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) { onRemoveSelected(); });
+
+    connect(m_usedList, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) {
+        if (!it) return;
+        m_availList->clearSelection();
+        showPackageInfo(it->data(Qt::UserRole).toString());
     });
-    connect(remBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_usedList->currentRow();
-        if (r >= 0 && r < m_active.size()) {
-            m_available.append(m_active.takeAt(r));
-            refreshLists();
-        }
+    connect(m_availList, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) {
+        if (!it) return;
+        m_usedList->clearSelection();
+        showPackageInfo(it->data(Qt::UserRole).toString());
     });
-    connect(m_usedList, &QListWidget::currentTextChanged, this, &Gm8ExtensionPackagesDialog::showPackageInfo);
-    connect(m_availList, &QListWidget::currentTextChanged, this, &Gm8ExtensionPackagesDialog::showPackageInfo);
+    connect(m_usedList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* cur, QListWidgetItem*) {
+        if (cur) showPackageInfo(cur->data(Qt::UserRole).toString());
+    });
+    connect(m_availList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* cur, QListWidgetItem*) {
+        if (cur) showPackageInfo(cur->data(Qt::UserRole).toString());
+    });
+
     connect(instBtn, &QPushButton::clicked, this, [this]() {
-        const QString p = QFileDialog::getOpenFileName(this, tr("Install Extension Package"), {},
-                                                       tr("GameMaker Extension Packages (*.gex *.ged);;All Files (*.*)"));
-        if (!p.isEmpty()) {
-            const QString nm = QFileInfo(p).completeBaseName();
-            if (!m_active.contains(nm) && !m_available.contains(nm)) {
-                m_available.append(nm);
-                refreshLists();
-            }
-        }
+        Gm8ExtensionInstallDialog dlg(this);
+        dlg.exec();
+        reloadRepository();
+        refreshLists(m_selectedPkgName);
     });
-    connect(helpBtn, &QPushButton::clicked, this, [this]() {
-        VclMessageBox::information(this, tr("Extension Package Help"),
-                                 tr("Select an extension package from the Available list and click the arrow to add it to this project."));
-    });
+    connect(helpBtn, &QPushButton::clicked, this, &Gm8ExtensionPackagesDialog::onShowHelp);
     connect(okBtn, &QPushButton::clicked, this, &QDialog::accept);
 
+    reloadRepository();
     refreshLists();
 }
 
-void Gm8ExtensionPackagesDialog::refreshLists() {
+void Gm8ExtensionPackagesDialog::reloadRepository() {
+    m_catalog.clear();
+    const QVector<Gm8ExtensionPackage> pkgs = Gm8ExtensionManager::listAvailablePackages(m_projectFilePath);
+    for (const auto& pkg : pkgs) {
+        m_catalog.insert(pkg.name.toLower(), pkg);
+    }
+
+    QSet<QString> activeLower;
+    for (const QString& a : m_active) {
+        activeLower.insert(a.trimmed().toLower());
+    }
+
+    m_available.clear();
+    for (const auto& pkg : pkgs) {
+        if (!activeLower.contains(pkg.name.toLower())) {
+            m_available.append(pkg.name);
+        }
+    }
+    std::sort(m_active.begin(), m_active.end(), [](const QString& a, const QString& b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    std::sort(m_available.begin(), m_available.end(), [](const QString& a, const QString& b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+}
+
+void Gm8ExtensionPackagesDialog::refreshLists(const QString& selectName) {
+    m_usedList->blockSignals(true);
+    m_availList->blockSignals(true);
     m_usedList->clear();
-    m_usedList->addItems(m_active);
     m_availList->clear();
-    m_availList->addItems(m_available);
+
+    QListWidgetItem* selUsed = nullptr;
+    for (const QString& name : m_active) {
+        const bool installed = m_catalog.contains(name.toLower());
+        auto* it = new QListWidgetItem(installed ? name : tr("%1 [missing]").arg(name), m_usedList);
+        it->setData(Qt::UserRole, name);
+        if (!installed) {
+            it->setForeground(QColor(0xD0, 0x55, 0x45));
+        }
+        if (!selectName.isEmpty() && name.compare(selectName, Qt::CaseInsensitive) == 0) {
+            selUsed = it;
+        }
+    }
+
+    QListWidgetItem* selAvail = nullptr;
+    for (const QString& name : m_available) {
+        auto* it = new QListWidgetItem(name, m_availList);
+        it->setData(Qt::UserRole, name);
+        if (!selectName.isEmpty() && name.compare(selectName, Qt::CaseInsensitive) == 0) {
+            selAvail = it;
+        }
+    }
+
+    m_usedList->blockSignals(false);
+    m_availList->blockSignals(false);
+
+    if (selUsed) {
+        m_usedList->setCurrentItem(selUsed);
+        showPackageInfo(selUsed->data(Qt::UserRole).toString());
+    } else if (selAvail) {
+        m_availList->setCurrentItem(selAvail);
+        showPackageInfo(selAvail->data(Qt::UserRole).toString());
+    } else if (m_usedList->count() > 0) {
+        m_usedList->setCurrentRow(0);
+        showPackageInfo(m_usedList->item(0)->data(Qt::UserRole).toString());
+    } else if (m_availList->count() > 0) {
+        m_availList->setCurrentRow(0);
+        showPackageInfo(m_availList->item(0)->data(Qt::UserRole).toString());
+    } else {
+        showPackageInfo({});
+    }
+}
+
+void Gm8ExtensionPackagesDialog::onAddSelected() {
+    auto* cur = m_availList->currentItem();
+    if (!cur) return;
+    const QString name = cur->data(Qt::UserRole).toString();
+    m_available.removeAll(name);
+    if (!m_active.contains(name, Qt::CaseInsensitive)) {
+        m_active.append(name);
+    }
+    std::sort(m_active.begin(), m_active.end(), [](const QString& a, const QString& b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    refreshLists(name);
+}
+
+void Gm8ExtensionPackagesDialog::onRemoveSelected() {
+    auto* cur = m_usedList->currentItem();
+    if (!cur) return;
+    const QString name = cur->data(Qt::UserRole).toString();
+    m_active.removeAll(name);
+    if (m_catalog.contains(name.toLower()) && !m_available.contains(name, Qt::CaseInsensitive)) {
+        m_available.append(name);
+        std::sort(m_available.begin(), m_available.end(), [](const QString& a, const QString& b) {
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+    }
+    refreshLists(name);
+}
+
+void Gm8ExtensionPackagesDialog::onShowHelp() {
+    if (m_selectedPkgName.isEmpty()) return;
+    const auto it = m_catalog.constFind(m_selectedPkgName.toLower());
+    if (it != m_catalog.constEnd()) {
+        showGm8ExtensionHelpDialog(it.value(), this);
+    } else {
+        VclMessageBox::information(
+            this,
+            tr("Extension Package Not Installed"),
+            tr("Extension package '%1' is not installed in:\n%2\n\nClick Install to import its .gex or .ged+.dat package.")
+                .arg(m_selectedPkgName, QDir::toNativeSeparators(Gm8ExtensionManager::ideExtensionsDir())));
+    }
 }
 
 void Gm8ExtensionPackagesDialog::showPackageInfo(const QString& pkgName) {
-    if (pkgName.isEmpty()) return;
-    m_authorLbl->setText(tr("GameMaker Extension Package"));
-    m_versionLbl->setText(QStringLiteral("1.0"));
-    m_dateLbl->setText(QStringLiteral("-"));
-    m_licenseLbl->setText(tr("Standard"));
-    m_descLbl->setText(tr("Extension package '%1'.").arg(pkgName));
+    m_selectedPkgName = pkgName;
+    if (pkgName.isEmpty()) {
+        m_authorLbl->clear();
+        m_versionLbl->clear();
+        m_dateLbl->clear();
+        m_licenseLbl->clear();
+        m_descLbl->setText(tr("No extensions installed yet.\nClick Install to import .gex or .ged+.dat packages into:\n%1")
+                               .arg(QDir::toNativeSeparators(Gm8ExtensionManager::ideExtensionsDir())));
+        return;
+    }
+
+    const auto it = m_catalog.constFind(pkgName.toLower());
+    if (it == m_catalog.constEnd()) {
+        m_authorLbl->setText(tr("<not installed>"));
+        m_versionLbl->setText(QStringLiteral("-"));
+        m_dateLbl->setText(QStringLiteral("-"));
+        m_licenseLbl->setText(QStringLiteral("-"));
+        m_descLbl->setText(tr("Package '%1' is referenced by this project but not found in '%2'. Click Install to import it.")
+                               .arg(pkgName, QDir::toNativeSeparators(Gm8ExtensionManager::ideExtensionsDir())));
+        return;
+    }
+
+    const Gm8ExtensionPackage& pkg = it.value();
+    m_authorLbl->setText(pkg.author.isEmpty() ? QStringLiteral("-") : pkg.author);
+    m_versionLbl->setText(pkg.version.isEmpty() ? QStringLiteral("-") : pkg.version);
+    m_dateLbl->setText(pkg.date.isEmpty() ? QStringLiteral("-") : pkg.date);
+    m_licenseLbl->setText(pkg.license.isEmpty() ? QStringLiteral("-") : pkg.license);
+
+    if (!pkg.info.trimmed().isEmpty()) {
+        m_descLbl->setText(pkg.info.trimmed());
+    } else {
+        int fns = 0;
+        int cs = 0;
+        for (const auto& f : pkg.files) {
+            fns += f.functions.size();
+            cs += f.constants.size();
+        }
+        m_descLbl->setText(tr("%1 file(s), %2 function(s), %3 constant(s).").arg(pkg.files.size()).arg(fns).arg(cs));
+    }
 }
 
 } // namespace gmide

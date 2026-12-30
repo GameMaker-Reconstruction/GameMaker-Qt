@@ -11,25 +11,25 @@ namespace gmide {
 struct ColPalette {
     static constexpr int kColorCount = 17;
 
-    // Indices match TPreferencesForm -> ColorList ordering in GMS 1.4
+    // Exact 17-entry ordering matching TPreferencesForm -> ColorList in GMS 1.4 / GM 8.x
     enum Slot {
         NormalText = 0,
         Keywords = 1,
         Values = 2,
         Comments = 3,
-        Strings = 4,
-        Constants = 5,
+        Constants = 4,
+        BuiltInVars = 5,
         Functions = 6,
-        BuiltInVars = 7,
+        ScriptNames = 7,
         ResourceNames = 8,
         Background = 9,
         CurrentLine = 10,
         Selection = 11,
         LineNumbersText = 12,
         LineNumbersBg = 13,
-        ErrorText = 14,
-        MatchedBracket = 15,
-        FindHighlight = 16
+        ErrorLine = 14,
+        SelectedLineNumber = 15,
+        LineChanged = 16
     };
 
     std::array<QColor, kColorCount> colors;

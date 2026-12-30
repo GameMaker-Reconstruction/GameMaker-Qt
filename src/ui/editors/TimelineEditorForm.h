@@ -40,6 +40,7 @@ protected:
 
 private slots:
     void onMomentSelectionChanged(int row);
+    void onMomentDoubleClicked(int row);
     void onAddMoment();
     void onChangeMoment();
     void onDeleteMoment();

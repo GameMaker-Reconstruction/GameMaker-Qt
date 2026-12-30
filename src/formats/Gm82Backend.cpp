@@ -1,9 +1,12 @@
 #include "formats/Gm82Backend.h"
 #include "core/ActionLibrary.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -109,6 +112,41 @@ bool kvBool(const KvMap& kv, const QString& k, bool def = false) {
 QString kvStr(const KvMap& kv, const QString& k, const QString& def = QString()) {
     const auto it = kv.constFind(k);
     return (it == kv.constEnd()) ? def : *it;
+}
+
+// Exact match to gm82save undelimit / try_delimit
+QString undelimitYyd(QString s) {
+    s.replace(QStringLiteral("*\\/"), QStringLiteral("*/"));
+    s.replace(QStringLiteral("\\n"), QStringLiteral("\n"));
+    s.replace(QStringLiteral("\\r"), QStringLiteral("\r"));
+    s.replace(QStringLiteral("\\\\"), QStringLiteral("\\"));
+    return s;
+}
+
+QString delimitYyd(QString s) {
+    s.replace(QStringLiteral("\\"), QStringLiteral("\\\\"));
+    s.replace(QStringLiteral("\r"), QStringLiteral("\\r"));
+    s.replace(QStringLiteral("\n"), QStringLiteral("\\n"));
+    s.replace(QStringLiteral("*/"), QStringLiteral("*\\/"));
+    return s;
+}
+
+bool isResourceArgType(int type) {
+    return (type >= 5 && type <= 14) && type != 13;
+}
+
+QByteArray normalizeToBmpBytes(const QByteArray& raw) {
+    if (raw.isEmpty()) return {};
+    if (raw.size() >= 2 && raw[0] == 'B' && raw[1] == 'M') return raw;
+    QImage img;
+    if (!img.loadFromData(raw)) return raw;
+    QByteArray bmp;
+    QBuffer buf(&bmp);
+    buf.open(QIODevice::WriteOnly);
+    if (img.convertToFormat(QImage::Format_RGB888).save(&buf, "BMP") && !bmp.isEmpty()) {
+        return bmp;
+    }
+    return raw;
 }
 
 // ============================================================================
@@ -328,29 +366,29 @@ QVector<ActionData> parseYydActionsBody(const QString& body) {
             a.execType = 2;
         }
 
-        if (a.libId == 1 && a.id == 603) {
+        if (a.kind == 7 || (a.libId == 1 && a.id == 603)) {
             a.kind = 7;
             a.useApplyTo = true;
             a.execType = 2;
             a.arguments = {{1, trailingBody}};
-        } else if (a.libId == 1 && a.id == 611) {
+        } else if (a.kind == 5 || (a.libId == 1 && a.id == 423)) {
+            a.kind = 5;
+            a.execType = 0;
+            a.arguments = {{0, kv.contains(QStringLiteral("repeats"))
+                                   ? kvStr(kv, QStringLiteral("repeats"))
+                                   : kvStr(kv, QStringLiteral("arg0"), QStringLiteral("1"))}};
+        } else if (a.kind == 6 || (a.libId == 1 && a.id == 611)) {
             a.kind = 6;
             a.useRelative = true;
             a.useApplyTo = true;
             a.execType = 2;
             a.arguments = {
-                {1, kvStr(kv, QStringLiteral("var_name"))},
-                {0, kvStr(kv, QStringLiteral("var_value"))},
-            };
-        } else if (a.libId == 1 && a.id == 612) {
-            a.kind = 0;
-            a.isQuestion = true;
-            a.useApplyTo = true;
-            a.execType = 2;
-            a.arguments = {
-                {1, kvStr(kv, QStringLiteral("var_name"))},
-                {0, kvStr(kv, QStringLiteral("var_value"))},
-                {4, kvStr(kv, QStringLiteral("operation"), QStringLiteral("0"))},
+                {1, kv.contains(QStringLiteral("var_name"))
+                        ? kvStr(kv, QStringLiteral("var_name"))
+                        : kvStr(kv, QStringLiteral("arg0"))},
+                {0, kv.contains(QStringLiteral("var_value"))
+                        ? kvStr(kv, QStringLiteral("var_value"))
+                        : kvStr(kv, QStringLiteral("arg1"))},
             };
         } else if (a.libId == 1 && a.id == 422) {
             a.kind = 1;
@@ -375,16 +413,30 @@ QVector<ActionData> parseYydActionsBody(const QString& body) {
                     maxArg = qMax(maxArg, i + 1);
                 }
             }
-            a.arguments.reserve(maxArg);
-            for (int i = 0; i < maxArg; ++i) {
-                ActionArgument arg;
-                arg.kind = (def && i < def->args.size()) ? def->args[i].type : 0;
-                arg.value = kvStr(kv, QStringLiteral("arg%1").arg(i),
-                                  (def && i < def->args.size()) ? def->args[i].defaultValue : QString());
-                if (arg.value == QStringLiteral("<undefined>")) {
-                    arg.value.clear();
+            // Compatibility with legacy non-standard 612 headers if encountered
+            if (a.libId == 1 && a.id == 612 && !kv.contains(QStringLiteral("arg0")) &&
+                kv.contains(QStringLiteral("var_name"))) {
+                a.kind = 0;
+                a.isQuestion = true;
+                a.useApplyTo = true;
+                a.arguments = {
+                    {1, kvStr(kv, QStringLiteral("var_name"))},
+                    {0, kvStr(kv, QStringLiteral("var_value"))},
+                    {4, kvStr(kv, QStringLiteral("operation"), QStringLiteral("0"))},
+                };
+            } else {
+                a.arguments.reserve(maxArg);
+                for (int i = 0; i < maxArg; ++i) {
+                    ActionArgument arg;
+                    arg.kind = (def && i < def->args.size()) ? def->args[i].type : 0;
+                    const QString rawVal = kvStr(kv, QStringLiteral("arg%1").arg(i),
+                                                 (def && i < def->args.size()) ? def->args[i].defaultValue : QString());
+                    arg.value = isResourceArgType(arg.kind) ? rawVal : undelimitYyd(rawVal);
+                    if (arg.value == QStringLiteral("<undefined>")) {
+                        arg.value.clear();
+                    }
+                    a.arguments.append(std::move(arg));
                 }
-                a.arguments.append(std::move(arg));
             }
         }
 
@@ -405,7 +457,7 @@ QString serializeYydActions(const QVector<ActionData>& actions) {
         out += QStringLiteral("lib_id=%1\r\n").arg(a.libId);
         out += QStringLiteral("action_id=%1\r\n").arg(a.id);
 
-        if (a.libId == 1 && a.id == 603) {
+        if (a.kind == 7 || (a.libId == 1 && a.id == 603)) {
             out += QStringLiteral("applies_to=%1\r\n").arg(a.whoName.isEmpty() ? QStringLiteral("self") : a.whoName);
             out += QStringLiteral("*/\r\n");
             QString code = a.arguments.isEmpty() ? QString() : a.arguments.first().value;
@@ -418,21 +470,17 @@ QString serializeYydActions(const QVector<ActionData>& actions) {
             continue;
         }
 
-        if (a.libId == 1 && a.id == 611) {
-            out += QStringLiteral("relative=%1\r\n").arg(a.relative ? 1 : 0);
-            out += QStringLiteral("applies_to=%1\r\n").arg(a.whoName.isEmpty() ? QStringLiteral("self") : a.whoName);
-            out += QStringLiteral("var_name=%1\r\n").arg(a.arguments.size() > 0 ? a.arguments[0].value : QString());
-            out += QStringLiteral("var_value=%1\r\n").arg(a.arguments.size() > 1 ? a.arguments[1].value : QString());
+        if (a.kind == 5 || (a.libId == 1 && a.id == 423)) {
+            out += QStringLiteral("repeats=%1\r\n").arg(a.arguments.isEmpty() ? QStringLiteral("1") : a.arguments[0].value);
             out += QStringLiteral("*/\r\n");
             continue;
         }
 
-        if (a.libId == 1 && a.id == 612) {
+        if (a.kind == 6 || (a.libId == 1 && a.id == 611)) {
+            out += QStringLiteral("relative=%1\r\n").arg(a.relative ? 1 : 0);
             out += QStringLiteral("applies_to=%1\r\n").arg(a.whoName.isEmpty() ? QStringLiteral("self") : a.whoName);
-            out += QStringLiteral("invert=%1\r\n").arg(a.isNot ? 1 : 0);
             out += QStringLiteral("var_name=%1\r\n").arg(a.arguments.size() > 0 ? a.arguments[0].value : QString());
             out += QStringLiteral("var_value=%1\r\n").arg(a.arguments.size() > 1 ? a.arguments[1].value : QString());
-            out += QStringLiteral("operation=%1\r\n").arg(a.arguments.size() > 2 ? a.arguments[2].value : QStringLiteral("0"));
             out += QStringLiteral("*/\r\n");
             continue;
         }
@@ -450,7 +498,10 @@ QString serializeYydActions(const QVector<ActionData>& actions) {
         }
         out += QStringLiteral("invert=%1\r\n").arg(a.isNot ? 1 : 0);
         for (int i = 0; i < a.arguments.size(); ++i) {
-            out += QStringLiteral("arg%1=%2\r\n").arg(i).arg(a.arguments[i].value);
+            const QString val = isResourceArgType(a.arguments[i].kind)
+                                    ? a.arguments[i].value
+                                    : delimitYyd(a.arguments[i].value);
+            out += QStringLiteral("arg%1=%2\r\n").arg(i).arg(val);
         }
         out += QStringLiteral("*/\r\n");
     }
@@ -550,7 +601,7 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
     auto& gs = p.gm8Settings;
     gs.author = kvStr(rootKv, QStringLiteral("info_author"));
     gs.version = kvStr(rootKv, QStringLiteral("info_version"), QStringLiteral("1.0"));
-    gs.information = kvStr(rootKv, QStringLiteral("info_information"));
+    gs.information = undelimitYyd(kvStr(rootKv, QStringLiteral("info_information")));
     gs.company = kvStr(rootKv, QStringLiteral("exe_company"));
     gs.product = kvStr(rootKv, QStringLiteral("exe_product"));
     gs.copyright = kvStr(rootKv, QStringLiteral("exe_copyright"));
@@ -603,10 +654,27 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
             gs.zeroUninitializedVars = kvBool(skv, QStringLiteral("zero_uninitialized_vars"), false);
             gs.errorOnUninitializedArgs = kvBool(skv, QStringLiteral("error_on_uninitialized_args"), false);
         }
+        const bool barHasBg = skv.isEmpty() ? true : kvBool(skv, QStringLiteral("bar_has_bg"), true);
+        const bool barHasFg = skv.isEmpty() ? true : kvBool(skv, QStringLiteral("bar_has_fg"), true);
+
         gs.iconBytes = readBinaryFile(sdir.filePath(QStringLiteral("icon.ico")));
-        gs.loadImageBytes = readBinaryFile(sdir.filePath(QStringLiteral("loading.png")));
-        gs.loadingBarBackPng = readBinaryFile(sdir.filePath(QStringLiteral("back.png")));
-        gs.loadingBarFrontPng = readBinaryFile(sdir.filePath(QStringLiteral("front.png")));
+        // Official GM 8.2 saves loader.bmp / back.bmp / front.bmp; keep .png fallbacks for legacy projects
+        gs.loadImageBytes = readBinaryFile(sdir.filePath(QStringLiteral("loader.bmp")));
+        if (gs.loadImageBytes.isEmpty()) {
+            gs.loadImageBytes = readBinaryFile(sdir.filePath(QStringLiteral("loading.png")));
+        }
+        if (gs.loadingBarMode == 2 && barHasBg) {
+            gs.loadingBarBackPng = readBinaryFile(sdir.filePath(QStringLiteral("back.bmp")));
+            if (gs.loadingBarBackPng.isEmpty()) {
+                gs.loadingBarBackPng = readBinaryFile(sdir.filePath(QStringLiteral("back.png")));
+            }
+        }
+        if (gs.loadingBarMode == 2 && barHasFg) {
+            gs.loadingBarFrontPng = readBinaryFile(sdir.filePath(QStringLiteral("front.bmp")));
+            if (gs.loadingBarFrontPng.isEmpty()) {
+                gs.loadingBarFrontPng = readBinaryFile(sdir.filePath(QStringLiteral("front.png")));
+            }
+        }
 
         // Constants
         const QString ctxt = readTextFile(sdir.filePath(QStringLiteral("constants.txt")));
@@ -937,7 +1005,11 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
             ms.scrollX = kvInt(kv, QStringLiteral("editor_x"), 0);
             ms.scrollY = kvInt(kv, QStringLiteral("editor_y"), 0);
 
-            // Instances: objName,x,y,HEXID,locked,scaleX,scaleY,colour,rotation,hasCode
+            // Instances: objName,x,y,HEXHASH,locked,scaleX,scaleY,colour,rotation,hasCode
+            // Exact match to gm82save/src/load.rs: HEXHASH is the instance's persistent symbolic name
+            // (used for <HEXHASH>.gml and <roomName>_<HEXHASH> constants), while runtime inst.id is
+            // assigned sequentially from 100001+ so it never overflows signed 32-bit int in GM 8.x runtime!
+            QSet<QString> usedRoomHashes;
             for (const QString& line : splitLines(readTextFile(rdir.filePath(QStringLiteral("instances.txt"))))) {
                 const QStringList cols = line.split(QLatin1Char(','));
                 if (cols.size() < 4) continue;
@@ -945,19 +1017,26 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
                 inst.objName = cols[0].trimmed();
                 inst.x = cols[1].toInt();
                 inst.y = cols[2].toInt();
-                const QString hexId = cols[3].trimmed();
-                bool okHex = false;
-                const quint32 parsedHex = hexId.toUInt(&okHex, 16);
-                inst.id = okHex ? parsedHex : nextInstId++;
+                const QString origHexId = cols[3].trimmed();
+                QString hexId = origHexId.toUpper();
+                if (hexId.isEmpty() || usedRoomHashes.contains(hexId)) {
+                    do {
+                        hexId = QStringLiteral("%1")
+                                    .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'))
+                                    .toUpper();
+                    } while (usedRoomHashes.contains(hexId));
+                }
+                usedRoomHashes.insert(hexId);
+                inst.id = nextInstId++;
                 inst.name = QStringLiteral("inst_%1").arg(hexId);
                 if (cols.size() > 4) inst.locked = (cols[4].toInt() != 0);
                 if (cols.size() > 5) inst.scaleX = cols[5].toDouble();
                 if (cols.size() > 6) inst.scaleY = cols[6].toDouble();
                 if (cols.size() > 7) inst.colour = cols[7].toUInt();
                 if (cols.size() > 8) inst.rotation = cols[8].toDouble();
-                const bool hasCode = (cols.size() > 9 && cols[9].toInt() != 0);
-                if (hasCode) {
-                    inst.creationCode = readTextFile(rdir.filePath(hexId + QStringLiteral(".gml")));
+                const bool hasCode = (cols.size() > 9) ? (cols[9].toInt() != 0) : !origHexId.isEmpty();
+                if (hasCode && !origHexId.isEmpty()) {
+                    inst.creationCode = readTextFile(rdir.filePath(origHexId + QStringLiteral(".gml")));
                 }
                 p.lastInstanceId = qMax(p.lastInstanceId, inst.id);
                 rm.instances.append(std::move(inst));
@@ -1013,7 +1092,9 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
             inc.overwrite = kvBool(kv, QStringLiteral("overwrite"), true);
             inc.removeEnd = kvBool(kv, QStringLiteral("remove"), true);
             inc.exportAction = kvInt(kv, QStringLiteral("export"), 1);
-            inc.exportDir = kvStr(kv, QStringLiteral("export_dir"));
+            inc.exportDir = kv.contains(QStringLiteral("export_folder"))
+                                ? kvStr(kv, QStringLiteral("export_folder"))
+                                : kvStr(kv, QStringLiteral("export_dir"));
             inc.data = readBinaryFile(dir.filePath(QStringLiteral("include/") + name));
             inc.size = static_cast<quint32>(inc.data.size());
             inc.configCopyToMask.insert(QStringLiteral("Default"), -1);
@@ -1098,7 +1179,7 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         out += QStringLiteral("gameid=%1\r\n\r\n").arg(project.gameId);
         out += QStringLiteral("info_author=%1\r\n").arg(gs.author);
         out += QStringLiteral("info_version=%1\r\n").arg(gs.version);
-        out += QStringLiteral("info_information=%1\r\n\r\n").arg(gs.information);
+        out += QStringLiteral("info_information=%1\r\n\r\n").arg(delimitYyd(gs.information));
         out += QStringLiteral("exe_company=%1\r\n").arg(gs.company);
         out += QStringLiteral("exe_product=%1\r\n").arg(gs.product);
         out += QStringLiteral("exe_copyright=%1\r\n").arg(gs.copyright);
@@ -1166,9 +1247,17 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         writeTextFile(sdir.filePath(QStringLiteral("settings.txt")), s);
 
         if (!gs.iconBytes.isEmpty()) writeBinaryFile(sdir.filePath(QStringLiteral("icon.ico")), gs.iconBytes);
-        if (!gs.loadImageBytes.isEmpty()) writeBinaryFile(sdir.filePath(QStringLiteral("loading.png")), gs.loadImageBytes);
-        if (!gs.loadingBarBackPng.isEmpty()) writeBinaryFile(sdir.filePath(QStringLiteral("back.png")), gs.loadingBarBackPng);
-        if (!gs.loadingBarFrontPng.isEmpty()) writeBinaryFile(sdir.filePath(QStringLiteral("front.png")), gs.loadingBarFrontPng);
+        if (gs.customLoadImage && !gs.loadImageBytes.isEmpty()) {
+            writeBinaryFile(sdir.filePath(QStringLiteral("loader.bmp")), normalizeToBmpBytes(gs.loadImageBytes));
+        }
+        if (gs.loadingBarMode == 2) {
+            if (!gs.loadingBarBackPng.isEmpty()) {
+                writeBinaryFile(sdir.filePath(QStringLiteral("back.bmp")), normalizeToBmpBytes(gs.loadingBarBackPng));
+            }
+            if (!gs.loadingBarFrontPng.isEmpty()) {
+                writeBinaryFile(sdir.filePath(QStringLiteral("front.bmp")), normalizeToBmpBytes(gs.loadingBarFrontPng));
+            }
+        }
 
         QString constTxt;
         for (const auto& m : project.macros) {
@@ -1664,8 +1753,8 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
             txt += QStringLiteral("overwrite=%1\r\n").arg(inc.overwrite ? 1 : 0);
             txt += QStringLiteral("remove=%1\r\n").arg(inc.removeEnd ? 1 : 0);
             txt += QStringLiteral("export=%1\r\n").arg(inc.exportAction);
-            if (!inc.exportDir.isEmpty()) {
-                txt += QStringLiteral("export_dir=%1\r\n").arg(inc.exportDir);
+            if (inc.exportAction == 3 || !inc.exportDir.isEmpty()) {
+                txt += QStringLiteral("export_folder=%1\r\n").arg(inc.exportDir);
             }
             writeTextFile(dir.filePath(inc.name + QStringLiteral(".txt")), txt);
             if (!inc.data.isEmpty()) {

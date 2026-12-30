@@ -50,9 +50,9 @@ private:
     QTextCharFormat m_fmtKeyword;
     QTextCharFormat m_fmtValue;
     QTextCharFormat m_fmtComment;
-    QTextCharFormat m_fmtString;
     QTextCharFormat m_fmtConstant;
     QTextCharFormat m_fmtFunction;
+    QTextCharFormat m_fmtScript;
     QTextCharFormat m_fmtVariable;
     QTextCharFormat m_fmtResource;
 };

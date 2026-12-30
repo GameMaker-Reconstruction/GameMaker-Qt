@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Gm8ExtensionManager.h"
 #include "core/ProjectModel.h"
 #include "skin/VclWindowFrame.h"
 #include "ui/editors/ResourceEditorWindow.h"
@@ -126,20 +127,49 @@ private:
 };
 
 // ============================================================================
+// Exact 1:1 TExtInstallForm (281x281 client) - Install / Import GM 8.x Extensions
+// ============================================================================
+class Gm8ExtensionInstallDialog : public VclDialog {
+    Q_OBJECT
+public:
+    explicit Gm8ExtensionInstallDialog(QWidget* parent = nullptr);
+    bool didModifyRepository() const { return m_modified; }
+
+private:
+    void refreshInstalledList(const QString& selectName = {});
+    void onInstallPackages();
+    void onImportDirectory();
+    void onUninstallSelected();
+    void onShowHelp();
+
+    QListWidget* m_extList = nullptr;
+    bool m_modified = false;
+};
+
+// ============================================================================
 // Exact 1:1 TExtensionForm (402x473 client) - GM 8.0/8.1/8.2 Extension Packages
 // ============================================================================
 class Gm8ExtensionPackagesDialog : public VclDialog {
     Q_OBJECT
 public:
-    explicit Gm8ExtensionPackagesDialog(const QStringList& activePackages, QWidget* parent = nullptr);
+    explicit Gm8ExtensionPackagesDialog(const QStringList& activePackages,
+                                        const QString& projectFilePath = {},
+                                        QWidget* parent = nullptr);
     QStringList resultActivePackages() const { return m_active; }
 
 private:
-    void refreshLists();
+    void reloadRepository();
+    void refreshLists(const QString& selectName = {});
     void showPackageInfo(const QString& pkgName);
+    void onAddSelected();
+    void onRemoveSelected();
+    void onShowHelp();
 
+    QString m_projectFilePath;
     QStringList m_active;
     QStringList m_available;
+    QHash<QString, Gm8ExtensionPackage> m_catalog; // lower(name) -> parsed .ged metadata
+    QString m_selectedPkgName;
 
     QListWidget* m_usedList = nullptr;
     QListWidget* m_availList = nullptr;

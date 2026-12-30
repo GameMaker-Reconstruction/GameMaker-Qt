@@ -834,6 +834,63 @@ bool ExtensionEditorForm::validateAndCommit() {
     return true;
 }
 
+void ExtensionEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    for (auto& dst : snapshot.gmsExtensions) {
+        if (dst.name == m_originalName) {
+            ExtensionResource live = m_ext;
+            const QString nm = m_nameEdit->text().trimmed();
+            if (!nm.isEmpty()) live.name = nm;
+            live.version = QStringLiteral("%1.%2.%3")
+                               .arg(m_verMajor->text().trimmed().isEmpty() ? QStringLiteral("1") : m_verMajor->text().trimmed(),
+                                    m_verMinor->text().trimmed().isEmpty() ? QStringLiteral("0") : m_verMinor->text().trimmed(),
+                                    m_verRev->text().trimmed().isEmpty() ? QStringLiteral("0") : m_verRev->text().trimmed());
+            live.packageId = m_pkgIdEdit->text().trimmed();
+            live.configCopyToMask.insert(m_activeConfig, readTargetChecklist(m_targetsList));
+            live.macCompilerFlags = m_macCompilerFlags->text();
+            live.macLinkerFlags = m_macLinkerFlags->text();
+            live.className = m_iosClassName->text();
+            live.iosPlistInject = m_iosPlistInject->toPlainText();
+            live.iosSystemFrameworks.clear();
+            for (int i = 0; i < m_iosSysFrameworks->count(); ++i) live.iosSystemFrameworks.append(m_iosSysFrameworks->item(i)->text());
+            live.iosThirdPartyFrameworks.clear();
+            for (int i = 0; i < m_ios3rdFrameworks->count(); ++i) live.iosThirdPartyFrameworks.append(m_ios3rdFrameworks->item(i)->text());
+            live.androidClassName = m_androidClassName->text();
+            live.androidPermissions.clear();
+            for (int i = 0; i < m_androidPermissions->count(); ++i) live.androidPermissions.append(m_androidPermissions->item(i)->text());
+            live.androidManifestInject = m_androidManifestInject->toPlainText();
+            live.androidInject = m_androidAppInject->toPlainText();
+            live.androidActivityInject = m_androidActivityInject->toPlainText();
+            live.gradleInject = m_gradleInject->toPlainText();
+            live.rawXml.clear();
+            dst = std::move(live);
+            break;
+        }
+    }
+}
+
+void ExtensionEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                   const QString& oldName,
+                                                   const QString& newName) {
+    if (cat == ResourceCategory::Extensions && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_ext.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Edit Extension Package Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Extensions)).arg(newName));
+    }
+}
+
+bool ExtensionEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    return (cat == ResourceCategory::Extensions && name == m_originalName);
+}
+
 // ============================================================================
 // Exact 1:1 TExtensionForm (402x473 client) - GM 8.0 / 8.1 / 8.2 Extension Packages
 // ============================================================================

@@ -19,6 +19,10 @@ QString eventDisplayName(const ObjectEvent& ev);
 QIcon eventDisplayIcon(const ObjectEvent& ev);
 QString keyCodeDisplayName(int vkCode);
 
+// 16x16 sprite/resource thumbnail helpers shared across picker menus and event lists
+QPixmap objectSpriteThumbnail16(const Project* project, const QString& objectName);
+QIcon resourcePickerIcon(const Project* project, ResourceCategory category, const QString& name);
+
 QString formatActionDescription(const ActionData& action, ProjectDialect dialect);
 QPixmap actionDisplayPixmap(int libId, int actionId, ProjectDialect dialect);
 QIcon actionDisplayIcon(const ActionData& action, ProjectDialect dialect);

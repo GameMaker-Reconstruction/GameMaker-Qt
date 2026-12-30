@@ -21,6 +21,7 @@
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
 #include <functional>
+#include <memory>
 
 namespace gmide {
 
@@ -722,6 +723,85 @@ ActionData createDefaultAction(ProjectDialect dialect, int libId, int actionId) 
     return a;
 }
 
+static QPixmap makeSquareThumbnail16(const QImage& src) {
+    if (src.isNull() || src.width() <= 0 || src.height() <= 0) {
+        return {};
+    }
+    QImage canvas(16, 16, QImage::Format_ARGB32);
+    canvas.fill(Qt::transparent);
+    const QImage scaled = src.scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPainter p(&canvas);
+    p.drawImage((16 - scaled.width()) / 2, (16 - scaled.height()) / 2, scaled);
+    p.end();
+    return QPixmap::fromImage(canvas);
+}
+
+static QIcon makeTransparentIcon16() {
+    static const QIcon kBlank = []() {
+        QPixmap pm(16, 16);
+        pm.fill(Qt::transparent);
+        return QIcon(pm);
+    }();
+    return kBlank;
+}
+
+QPixmap objectSpriteThumbnail16(const Project* project, const QString& objectName) {
+    if (!project || objectName.isEmpty()) {
+        return {};
+    }
+    const auto* obj = project->objects.findByName(objectName);
+    if (!obj || obj->spriteName.isEmpty()) {
+        return {};
+    }
+    const auto* spr = project->sprites.findByName(obj->spriteName);
+    if (!spr || spr->frames.isEmpty()) {
+        return {};
+    }
+    return makeSquareThumbnail16(spr->frames.first());
+}
+
+QIcon resourcePickerIcon(const Project* project, ResourceCategory category, const QString& name) {
+    auto& skin = SkinManager::instance();
+    if (project) {
+        if (category == ResourceCategory::Sprites) {
+            if (const auto* spr = project->sprites.findByName(name); spr && !spr->frames.isEmpty()) {
+                const QPixmap pm = makeSquareThumbnail16(spr->frames.first());
+                if (!pm.isNull()) return QIcon(pm);
+            }
+            return makeTransparentIcon16();
+        }
+        if (category == ResourceCategory::Backgrounds) {
+            if (const auto* bg = project->backgrounds.findByName(name); bg && !bg->image.isNull()) {
+                const QPixmap pm = makeSquareThumbnail16(bg->image);
+                if (!pm.isNull()) return QIcon(pm);
+            }
+            return makeTransparentIcon16();
+        }
+        if (category == ResourceCategory::Objects) {
+            const QPixmap pm = objectSpriteThumbnail16(project, name);
+            return pm.isNull() ? makeTransparentIcon16() : QIcon(pm);
+        }
+        if (category == ResourceCategory::Sounds) {
+            if (const auto* snd = project->sounds.findByName(name)) {
+                if (snd->kind == 1) return skin.resourceTreeIcon(15);
+                if (snd->kind == 2) return skin.resourceTreeIcon(10);
+                if (snd->kind == 3) return skin.resourceTreeIcon(17);
+            }
+            return skin.resourceTreeIcon(14);
+        }
+    }
+    switch (category) {
+    case ResourceCategory::Paths:       return skin.resourceTreeIcon(18);
+    case ResourceCategory::Scripts:     return skin.resourceTreeIcon(11);
+    case ResourceCategory::Shaders:     return skin.resourceTreeIcon(11);
+    case ResourceCategory::Fonts:       return skin.resourceTreeIcon(9);
+    case ResourceCategory::Timelines:   return skin.resourceTreeIcon(19);
+    case ResourceCategory::Rooms:       return skin.resourceTreeIcon(8);
+    case ResourceCategory::Triggers:    return skin.iconById(135);
+    default:                            return {};
+    }
+}
+
 void populateResourcePickerMenu(QMenu* menu,
                                 const Project* project,
                                 ResourceCategory category,
@@ -743,23 +823,34 @@ void populateResourcePickerMenu(QMenu* menu,
         return;
     }
 
-    auto& skin = SkinManager::instance();
-    std::function<void(QMenu*, const QVector<ResourceTreeNode>&)> buildRec =
-        [&](QMenu* dst, const QVector<ResourceTreeNode>& nodes) {
-            for (const auto& n : nodes) {
-                if (n.isGroup) {
-                    QMenu* sub = dst->addMenu(skin.resourceTreeIcon(1), n.name);
-                    buildRec(sub, n.children);
-                } else {
-                    QAction* act = dst->addAction(n.name);
-                    const QString resName = n.name;
-                    QObject::connect(act, &QAction::triggered, dst, [onSelected, resName]() {
-                        onSelected(resName);
+    auto populateLevel = std::make_shared<std::function<void(QMenu*, const QVector<ResourceTreeNode>&)>>();
+    *populateLevel = [populateLevel, project, category, onSelected](QMenu* dst, const QVector<ResourceTreeNode>& nodes) {
+        auto& skin = SkinManager::instance();
+        for (const auto& n : nodes) {
+            if (n.isGroup) {
+                QMenu* sub = dst->addMenu(skin.resourceTreeIcon(1), n.name);
+                if (!n.children.isEmpty()) {
+                    // Placeholder ensures QMenu never treats the lazy submenu as empty before aboutToShow
+                    sub->addAction(QString());
+                    const QVector<ResourceTreeNode> childNodes = n.children;
+                    auto populated = std::make_shared<bool>(false);
+                    QObject::connect(sub, &QMenu::aboutToShow, sub, [sub, childNodes, populated, populateLevel]() {
+                        if (*populated) return;
+                        *populated = true;
+                        sub->clear();
+                        (*populateLevel)(sub, childNodes);
                     });
                 }
+            } else {
+                const QString resName = n.name;
+                QAction* act = dst->addAction(resourcePickerIcon(project, category, resName), resName);
+                QObject::connect(act, &QAction::triggered, dst, [onSelected, resName]() {
+                    onSelected(resName);
+                });
             }
-        };
-    buildRec(menu, root->children);
+        }
+    };
+    (*populateLevel)(menu, root->children);
 }
 
 // ============================================================================

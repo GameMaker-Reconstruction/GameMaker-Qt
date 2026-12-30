@@ -281,10 +281,11 @@ void TriggerEditorDialog::onSaveTriggers() {
 
 void TriggerEditorDialog::onOpenCodeEditor() {
     if (m_currentRow < 0) return;
-    CodeActionEditorForm dlg(tr("Trigger Condition: %1").arg(m_nameEdit->text()),
-                             m_conditionEdit->toPlainText(), QString(), false, &m_project, m_settings, this);
-    if (dlg.exec() == QDialog::Accepted) {
-        m_conditionEdit->setPlainText(dlg.resultCode());
+    QString code = m_conditionEdit->toPlainText();
+    QString who;
+    if (CodeActionEditorForm::editModal(tr("Trigger Condition: %1").arg(m_nameEdit->text()),
+                                        code, who, false, &m_project, m_settings, this)) {
+        m_conditionEdit->setPlainText(code);
     }
 }
 

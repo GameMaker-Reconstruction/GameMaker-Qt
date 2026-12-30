@@ -6,6 +6,7 @@
 #include "ui/main/ResourceTreeWidget.h"
 
 #include <QMainWindow>
+#include <memory>
 
 class QAction;
 class QComboBox;
@@ -19,6 +20,7 @@ class QTreeWidgetItem;
 
 namespace gmide {
 
+struct CodeEditorLaunchRequest;
 class CompileForm;
 class ToolchainRunner;
 class VclTitleBar;
@@ -59,6 +61,7 @@ private slots:
     void onSkinChanged();
 
     void onCreateResource(ResourceCategory cat, QTreeWidgetItem* parentGroup = nullptr);
+    QString createResourceAndOpen(ResourceCategory cat, QTreeWidgetItem* parentGroup = nullptr);
     void onAddExistingResource(ResourceCategory cat, QTreeWidgetItem* parentGroup = nullptr);
     void onDuplicateResource(ResourceCategory cat, const QString& sourceName, QTreeWidgetItem* parentGroup);
     void onCreateGroup(ResourceCategory cat, QTreeWidgetItem* parentGroup);
@@ -90,7 +93,9 @@ private:
     void recordRecentProject(const QString& path);
     bool confirmDiscardUnsavedChanges();
     bool saveProjectToPath(const QString& path);
-    QString prepareProjectForBuild(bool createBackup);
+    bool prepareProjectForBuild(bool createBackup);
+    std::shared_ptr<Project> buildProjectSnapshotForCompile();
+    void openCodeEditorWindow(const CodeEditorLaunchRequest& req);
     void createProjectBackup(const QString& sourceProjectPath, const QString& tag);
     void cleanupIdeTempDirectories();
     void updateToolchainActionStates();

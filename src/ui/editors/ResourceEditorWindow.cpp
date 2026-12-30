@@ -30,6 +30,12 @@ bool ResourceEditorWindow::acceptAndClose() {
     return true;
 }
 
+void ResourceEditorWindow::forceCloseWithoutPrompt() {
+    m_dirty = false;
+    m_forceClosing = true;
+    close();
+}
+
 void ResourceEditorWindow::closeEvent(QCloseEvent* event) {
     if (!m_forceClosing && m_dirty) {
         if (m_isCodeEditor && m_skipClosePrompt) {

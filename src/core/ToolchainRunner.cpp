@@ -1,10 +1,14 @@
 #include "core/ToolchainRunner.h"
+#include "compiler/CompilerDriver.h"
+#include "formats/FontAtlasBaker.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringConverter>
@@ -76,6 +80,14 @@ ToolchainRunner::ToolchainRunner(QObject* parent) : QObject(parent) {}
 
 ToolchainRunner::~ToolchainRunner() {
     stop();
+    // Wait cleanly for any cancelled background compile thread while pumping events
+    // so GUI-thread font bake dispatches (if any) cannot deadlock on shutdown.
+    for (const auto& t : m_compileThreads) {
+        while (t && t->isRunning()) {
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+            t->wait(10);
+        }
+    }
 }
 
 bool ToolchainRunner::isBusy() const {
@@ -311,7 +323,7 @@ bool ToolchainRunner::start(const BuildRequest& request) {
         return cleanCache(request);
     }
 
-    if (request.projectPath.isEmpty() || !QFileInfo::exists(request.projectPath)) {
+    if (!request.projectSnapshot && (request.projectPath.isEmpty() || !QFileInfo::exists(request.projectPath))) {
         emit outputLine(tr("Error: Project file does not exist: %1").arg(request.projectPath));
         emit statusChanged(tr("Build Failed"));
         emit finished(false, -1, tr("Project file missing."));
@@ -326,16 +338,46 @@ bool ToolchainRunner::start(const BuildRequest& request) {
     return isBusy();
 }
 
-void ToolchainRunner::startGmsBuild() {
-    m_resolvedCompiler = resolveBuiltInCompiler();
-    if (m_resolvedCompiler.isEmpty()) {
-        const QString msg = tr("Built-in compiler (gm-compiler) was not found next to the IDE executable.");
-        emit outputLine(msg);
-        emit statusChanged(tr("Compiler Missing"));
-        emit finished(false, -1, msg);
+namespace {
+
+void applyExtraCompilerArgs(const QString& rawExtra, compiler::CompileOptions& opts) {
+    if (rawExtra.trimmed().isEmpty()) {
         return;
     }
+    for (const QString& a : ToolchainRunner::splitCommandArgs(rawExtra)) {
+        if (a == QStringLiteral("/v") || a == QStringLiteral("-v") || a == QStringLiteral("--verbose")) {
+            opts.verbose = true;
+            continue;
+        }
+        if (a == QStringLiteral("/dbg") || a == QStringLiteral("--dbg") || a == QStringLiteral("--debug")) {
+            opts.debugMode = true;
+            continue;
+        }
+        if (a == QStringLiteral("/nofs") || a == QStringLiteral("--nofs")) {
+            opts.noFullscreen = true;
+            continue;
+        }
+        const int eq = a.indexOf(QLatin1Char('='));
+        if (eq > 0 && (a.startsWith(QLatin1Char('/')) || a.startsWith(QLatin1Char('-')))) {
+            QString key = a.left(eq).toLower();
+            while (key.startsWith(QLatin1Char('/')) || key.startsWith(QLatin1Char('-'))) key.remove(0, 1);
+            const QString val = a.mid(eq + 1);
+            if (key == QStringLiteral("tp") || key == QStringLiteral("texturepage")) opts.texturePageSize = val.toInt();
+            else if (key == QStringLiteral("j") || key == QStringLiteral("jobs")) opts.maxThreads = val.toInt();
+            else if (key == QStringLiteral("rd") || key == QStringLiteral("rundata")) opts.gm8RunnerDataPath = val;
+            else if (key == QStringLiteral("dx") || key == QStringLiteral("dxdata")) opts.gm8DxDataPath = val;
+            else if (key == QStringLiteral("enc") || key == QStringLiteral("encoding")) opts.gmkLegacyEncoding = val;
+            else if (key == QStringLiteral("sh") || key == QStringLiteral("shortcircuit")) {
+                opts.shortCircuit = (val.toLower() != QStringLiteral("false") && val != QStringLiteral("0"));
+            }
+        }
+    }
+}
 
+} // namespace
+
+void ToolchainRunner::startGmsBuild() {
+    m_resolvedCompiler = resolveBuiltInCompiler();
     m_resolvedRunner = resolveGmsRunner(m_activeRequest.settings, m_resolvedCompiler);
     m_resolvedDebugger = resolveGmsDebugger(m_activeRequest.settings, m_resolvedCompiler);
 
@@ -355,46 +397,56 @@ void ToolchainRunner::startGmsBuild() {
     QDir().mkpath(m_buildCacheDir);
     QDir().mkpath(m_buildOutputDir);
 
-    const QString compilerDir = QFileInfo(m_resolvedCompiler).absolutePath();
-    const QStringList args = buildGmsCompilerArgs(m_activeRequest, m_buildTempDir, m_buildCacheDir,
-                                                  m_buildOutputDir, compilerDir);
+    const GmsTargetSpec spec = targetSpecForName(m_activeRequest.targetName);
+    const QString cfgName = m_activeRequest.configName.isEmpty() ? QStringLiteral("Default") : m_activeRequest.configName;
+    int mv = 1, iv = 0, rv = 0, bv = 0;
+    parseVersionQuad(m_activeRequest.versionString, mv, iv, rv, bv);
 
-    if (m_activeRequest.settings.showCommandsInCompile) {
-        emit outputLine(formatCommandLine(m_resolvedCompiler, args));
+    compiler::CompileOptions compileOpts;
+    compileOpts.projectPath = m_activeRequest.projectPath;
+    compileOpts.outputDir = m_buildOutputDir;
+    compileOpts.cacheDir = m_buildCacheDir;
+    compileOpts.gameName = gameName;
+    compileOpts.configName = cfgName;
+    compileOpts.targetMachine = spec.machine;
+    compileOpts.targetMask = spec.targetMask;
+    compileOpts.texturePageSize = qMax(256, m_activeRequest.texturePageSize);
+    compileOpts.maxThreads = qBound(1, m_activeRequest.settings.maxParallelJobs, 32);
+    compileOpts.debugMode = (m_activeRequest.mode == BuildMode::Debug);
+    compileOpts.verbose = m_activeRequest.settings.verboseCompileCommands;
+    compileOpts.noFullscreen = m_activeRequest.settings.neverLaunchFullscreen &&
+                               (m_activeRequest.mode == BuildMode::Run || m_activeRequest.mode == BuildMode::Debug);
+    compileOpts.shortCircuit = m_activeRequest.shortCircuit;
+    compileOpts.debuggerPort = qBound(1024, m_activeRequest.settings.debuggerPort, 65535);
+    compileOpts.versionMajor = mv;
+    compileOpts.versionMinor = iv;
+    compileOpts.versionRelease = rv;
+    compileOpts.versionBuild = bv;
+    applyExtraCompilerArgs(m_activeRequest.settings.gmsExtraCompilerArgs, compileOpts);
+
+    // Pre-bake any dirty/unbaked font atlases on the GUI thread before spawning the worker thread
+    if (m_activeRequest.projectSnapshot) {
+        for (int i = 0; i < m_activeRequest.projectSnapshot->fonts.slotCount(); ++i) {
+            if (auto* f = m_activeRequest.projectSnapshot->fonts.atSlot(i)) {
+                if (f->atlasDirty || f->atlasImage.isNull() || f->glyphs.isEmpty()) {
+                    FontAtlasBaker::bake(*f);
+                }
+            }
+        }
     }
 
-    m_stage = Stage::Compiling;
-    emit busyChanged(true);
-    emit statusChanged(tr("Compiling..."));
+    if (m_activeRequest.settings.showCommandsInCompile) {
+        emit outputLine(tr("In-process compile (GMS 1.4): %1 [config=%2, target=%3, tp=%4]")
+                            .arg(gameName, cfgName, m_activeRequest.targetName)
+                            .arg(compileOpts.texturePageSize));
+    }
 
-    m_compilerProc = new QProcess(this);
-    m_compilerProc->setWorkingDirectory(compilerDir);
-    m_compilerProc->setProgram(m_resolvedCompiler);
-    m_compilerProc->setArguments(args);
-
-    connect(m_compilerProc, &QProcess::readyReadStandardOutput, this, [this]() {
-        drainProcessStream(m_compilerProc, false);
-    });
-    connect(m_compilerProc, &QProcess::readyReadStandardError, this, [this]() {
-        drainProcessStream(m_compilerProc, true);
-    });
-    connect(m_compilerProc, &QProcess::finished, this, &ToolchainRunner::onCompilerFinished);
-    connect(m_compilerProc, &QProcess::errorOccurred, this, &ToolchainRunner::onCompilerError);
-
-    m_compilerProc->start();
+    startInProcessCompile(compileOpts);
 }
 
 void ToolchainRunner::startGm8Build() {
     m_resolvedCompiler = resolveBuiltInCompiler();
     m_resolvedRunner = m_activeRequest.settings.gm8RunnerPath.trimmed();
-
-    if (m_resolvedCompiler.isEmpty()) {
-        const QString msg = tr("Built-in compiler (gm-compiler) was not found next to the IDE executable.");
-        emit outputLine(msg);
-        emit statusChanged(tr("Compiler Missing"));
-        emit finished(false, -1, msg);
-        return;
-    }
 
     const QString gameName = sanitizeGameName(m_activeRequest.projectName);
     const QString baseTemp = m_activeRequest.settings.tempDirectory.isEmpty()
@@ -416,83 +468,116 @@ void ToolchainRunner::startGm8Build() {
         QFile::remove(m_buildOutputDir);
     }
 
-    const QString rawExtra = m_activeRequest.settings.gm8ExtraCompilerArgs.trimmed();
-    QStringList args;
-    args << QStringLiteral("/o=%1").arg(QDir::toNativeSeparators(m_buildOutputDir))
-         << QStringLiteral("/gn=%1").arg(gameName)
-         << QStringLiteral("/cd=%1").arg(QDir::toNativeSeparators(m_buildCacheDir))
-         << QStringLiteral("/j=%1").arg(qBound(1, m_activeRequest.settings.maxParallelJobs, 32))
-         << QStringLiteral("/enc=%1").arg(m_activeRequest.settings.gmkLegacyEncoding);
-    const QString rdPath = resolveGm8RunnerDataPath(m_activeRequest.settings);
-    if (!rdPath.isEmpty()) {
-        args << QStringLiteral("/rd=%1").arg(rdPath);
-    }
-    if (m_activeRequest.settings.verboseCompileCommands) {
-        args << QStringLiteral("/v");
-    }
-    if (m_activeRequest.mode == BuildMode::Debug) {
-        args << QStringLiteral("/dbg");
-    }
-    if (m_activeRequest.settings.neverLaunchFullscreen &&
-        (m_activeRequest.mode == BuildMode::Run || m_activeRequest.mode == BuildMode::Debug)) {
-        args << QStringLiteral("/nofs");
-    }
-    if (!rawExtra.isEmpty()) {
-        args << splitCommandArgs(rawExtra);
-    }
-    args << QDir::toNativeSeparators(m_activeRequest.projectPath);
+    compiler::CompileOptions compileOpts;
+    compileOpts.projectPath = m_activeRequest.projectPath;
+    compileOpts.outputDir = m_buildOutputDir;
+    compileOpts.cacheDir = m_buildCacheDir;
+    compileOpts.gameName = gameName;
+    compileOpts.maxThreads = qBound(1, m_activeRequest.settings.maxParallelJobs, 32);
+    compileOpts.gmkLegacyEncoding = m_activeRequest.settings.gmkLegacyEncoding;
+    compileOpts.gm8RunnerDataPath = resolveGm8RunnerDataPath(m_activeRequest.settings);
+    compileOpts.verbose = m_activeRequest.settings.verboseCompileCommands;
+    compileOpts.debugMode = (m_activeRequest.mode == BuildMode::Debug);
+    compileOpts.noFullscreen = m_activeRequest.settings.neverLaunchFullscreen &&
+                               (m_activeRequest.mode == BuildMode::Run || m_activeRequest.mode == BuildMode::Debug);
+    applyExtraCompilerArgs(m_activeRequest.settings.gm8ExtraCompilerArgs, compileOpts);
 
     if (m_activeRequest.settings.showCommandsInCompile) {
-        emit outputLine(formatCommandLine(m_resolvedCompiler, args));
+        emit outputLine(tr("In-process compile (%1): %2 -> %3")
+                            .arg(DialectFeatureProfile::displayName(m_activeRequest.dialect),
+                                 gameName,
+                                 QDir::toNativeSeparators(m_buildOutputDir)));
     }
 
+    startInProcessCompile(compileOpts);
+}
+
+void ToolchainRunner::startInProcessCompile(const compiler::CompileOptions& baseOpts) {
     m_stage = Stage::Compiling;
     emit busyChanged(true);
     emit statusChanged(tr("Compiling..."));
 
-    m_compilerProc = new QProcess(this);
-    m_compilerProc->setWorkingDirectory(QFileInfo(m_activeRequest.projectPath).absolutePath());
-    m_compilerProc->setProgram(m_resolvedCompiler);
-    m_compilerProc->setArguments(args);
+    const quint64 gen = ++m_buildGen;
+    auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+    m_cancelFlag = cancelFlag;
 
-    connect(m_compilerProc, &QProcess::readyReadStandardOutput, this, [this]() {
-        drainProcessStream(m_compilerProc, false);
-    });
-    connect(m_compilerProc, &QProcess::readyReadStandardError, this, [this]() {
-        drainProcessStream(m_compilerProc, true);
-    });
-    connect(m_compilerProc, &QProcess::finished, this, &ToolchainRunner::onCompilerFinished);
-    connect(m_compilerProc, &QProcess::errorOccurred, this, &ToolchainRunner::onCompilerError);
+    QPointer<ToolchainRunner> self(this);
+    compiler::CompileOptions opts = baseOpts;
+    opts.cancelRequested = cancelFlag.get();
+    opts.onLog = [self, gen](const QString& line) {
+        if (!self) return;
+        QMetaObject::invokeMethod(self, [self, gen, line]() {
+            if (self && self->m_buildGen == gen) {
+                emit self->outputLine(line);
+            }
+        }, Qt::QueuedConnection);
+    };
 
-    m_compilerProc->start();
+    const std::shared_ptr<Project> snapshot = m_activeRequest.projectSnapshot;
+
+    // Prune finished thread pointers
+    m_compileThreads.erase(
+        std::remove_if(m_compileThreads.begin(), m_compileThreads.end(),
+                       [](const QPointer<QThread>& t) { return t.isNull() || t->isFinished(); }),
+        m_compileThreads.end());
+
+    QThread* thread = QThread::create([self, gen, snapshot, opts, cancelFlag]() {
+        compiler::CompileResult res;
+        if (snapshot) {
+            res = compiler::CompilerDriver::compileProject(*snapshot, opts);
+        } else {
+            res = compiler::CompilerDriver::compileProjectFile(opts);
+        }
+        if (self) {
+            QMetaObject::invokeMethod(self, [self, gen, res = std::move(res)]() {
+                if (self) {
+                    self->onInProcessCompileFinished(gen, res);
+                }
+            }, Qt::QueuedConnection);
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    m_compileThreads.append(thread);
+    thread->start();
 }
 
-void ToolchainRunner::onCompilerFinished(int exitCode, QProcess::ExitStatus exitStatus) {
-    if (m_compilerProc) {
-        drainProcessStream(m_compilerProc, false);
-        drainProcessStream(m_compilerProc, true);
-        flushRemainingBuffers();
-        m_compilerProc->deleteLater();
-        m_compilerProc = nullptr;
+void ToolchainRunner::onInProcessCompileFinished(quint64 generation, const compiler::CompileResult& result) {
+    if (generation != m_buildGen) {
+        return; // Stale callback from a stopped/superseded build
     }
+    m_cancelFlag.reset();
 
     if (m_stopping) {
-        finishSession(false, exitCode, tr("Build stopped by user."));
+        finishSession(false, -1, tr("Build stopped by user."));
         return;
     }
 
-    if (exitStatus != QProcess::NormalExit || exitCode != 0) {
-        emit outputLine(tr("Compile finished with error (exit code %1).").arg(exitCode));
+    for (const auto& diag : result.diagnostics) {
+        const QString sev = (diag.severity == compiler::DiagnosticSeverity::Error)
+                                ? QStringLiteral("ERROR")
+                                : (diag.severity == compiler::DiagnosticSeverity::Warning
+                                       ? QStringLiteral("WARNING")
+                                       : QStringLiteral("INFO"));
+        if (!diag.resourceName.isEmpty()) {
+            emit outputLine(QStringLiteral("%1 [%2:%3:%4]: %5")
+                                .arg(sev, diag.resourceName)
+                                .arg(diag.line)
+                                .arg(diag.column)
+                                .arg(diag.message));
+        } else {
+            emit outputLine(QStringLiteral("%1: %2").arg(sev, diag.message));
+        }
+    }
+
+    if (!result.ok) {
+        emit outputLine(tr("Compile failed (%1 ms).").arg(result.elapsedMs));
         emit statusChanged(tr("Build Failed"));
-        finishSession(false, exitCode, tr("Compile failed (exit code %1).").arg(exitCode));
+        finishSession(false, 1, tr("Compile failed."));
         return;
     }
 
     if (m_activeRequest.dialect != ProjectDialect::GMS14) {
-        // GM 8.x external toolchain finished cleanly.
-        const bool builtExeExists = QFileInfo::exists(m_buildOutputDir) &&
-                                    QFileInfo(m_buildOutputDir).isFile() &&
-                                    QFileInfo(m_buildOutputDir).canonicalFilePath() != QFileInfo(m_resolvedCompiler).canonicalFilePath();
+        const bool builtExeExists = QFileInfo::exists(m_buildOutputDir) && QFileInfo(m_buildOutputDir).isFile();
 
         if (m_activeRequest.mode == BuildMode::CreateExecutable) {
             if (builtExeExists) {
@@ -502,15 +587,14 @@ void ToolchainRunner::onCompilerFinished(int exitCode, QProcess::ExitStatus exit
                 emit statusChanged(tr("Build Succeeded"));
                 finishSession(true, 0, tr("Export completed successfully."));
             } else {
-                emit outputLine(tr("GM 8.x toolchain finished (no output file verified at %1).")
+                emit outputLine(tr("GM 8.x build finished (no output file verified at %1).")
                                     .arg(QDir::toNativeSeparators(m_buildOutputDir)));
                 emit statusChanged(tr("Done"));
-                finishSession(true, 0, tr("GM 8.x toolchain completed."));
+                finishSession(true, 0, tr("GM 8.x build completed."));
             }
             return;
         }
 
-        // Run / Debug: launch built standalone GM 8.x executable directly
         if (builtExeExists) {
             const QString execProgram = m_buildOutputDir;
             const QStringList runArgs;
@@ -534,9 +618,9 @@ void ToolchainRunner::onCompilerFinished(int exitCode, QProcess::ExitStatus exit
             m_runnerProc->start();
             return;
         }
-        emit outputLine(tr("GM 8.x toolchain completed successfully."));
+        emit outputLine(tr("GM 8.x build completed successfully."));
         emit statusChanged(tr("Done"));
-        finishSession(true, 0, tr("GM 8.x toolchain completed successfully."));
+        finishSession(true, 0, tr("GM 8.x build completed successfully."));
         return;
     }
 
@@ -545,20 +629,6 @@ void ToolchainRunner::onCompilerFinished(int exitCode, QProcess::ExitStatus exit
         packageGmsExecutable();
     } else {
         launchGmsRunner();
-    }
-}
-
-void ToolchainRunner::onCompilerError(QProcess::ProcessError error) {
-    if (m_stopping) {
-        return;
-    }
-    const QString errText = m_compilerProc ? m_compilerProc->errorString() : tr("Unknown process error");
-    emit outputLine(tr("Compiler process error (%1): %2").arg(int(error)).arg(errText));
-    if (m_compilerProc && m_compilerProc->state() == QProcess::NotRunning) {
-        m_compilerProc->deleteLater();
-        m_compilerProc = nullptr;
-        emit statusChanged(tr("Build Failed"));
-        finishSession(false, -1, errText);
     }
 }
 
@@ -761,10 +831,15 @@ void ToolchainRunner::onRunnerError(QProcess::ProcessError error) {
 }
 
 void ToolchainRunner::stop() {
-    if (!isBusy() && !m_compilerProc && !m_runnerProc && !m_debuggerProc) {
+    if (!isBusy() && !m_runnerProc && !m_debuggerProc) {
         return;
     }
     m_stopping = true;
+    ++m_buildGen;
+    if (m_cancelFlag) {
+        m_cancelFlag->store(true, std::memory_order_relaxed);
+        m_cancelFlag.reset();
+    }
     emit outputLine(tr("Stopping active build/run process..."));
 
     auto stopAndRelease = [this](QProcess*& proc) {
@@ -776,7 +851,6 @@ void ToolchainRunner::stop() {
         p->deleteLater();
     };
 
-    stopAndRelease(m_compilerProc);
     stopAndRelease(m_runnerProc);
     stopAndRelease(m_debuggerProc);
 

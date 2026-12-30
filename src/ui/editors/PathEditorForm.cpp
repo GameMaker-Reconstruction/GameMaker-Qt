@@ -820,4 +820,61 @@ bool PathEditorForm::validateAndCommit() {
     return true;
 }
 
+void PathEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Paths, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.paths.findByName(targetName)) {
+        PathResource live = m_working;
+        live.name = targetName;
+        *dst = std::move(live);
+    }
+}
+
+void PathEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                              const QString& oldName,
+                                              const QString& newName) {
+    if (cat == ResourceCategory::Paths && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Path Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Paths)).arg(newName));
+        return;
+    }
+    if (cat == ResourceCategory::Rooms && m_working.backRoomName == oldName) {
+        m_working.backRoomName = newName;
+        selectRoomBackground(newName);
+    }
+}
+
+bool PathEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    if (cat == ResourceCategory::Paths && name == m_originalName) {
+        return true;
+    }
+    if (cat == ResourceCategory::Rooms && m_working.backRoomName == name) {
+        m_working.backRoomName.clear();
+        m_working.backRoomIndex = -1;
+        selectRoomBackground(QString());
+    }
+    return false;
+}
+
+void PathEditorForm::onProjectResourceUpdated(ResourceCategory cat, const QString& name) {
+    if (cat == ResourceCategory::Rooms && m_working.backRoomName == name) {
+        selectRoomBackground(name);
+    }
+}
+
 } // namespace gmide

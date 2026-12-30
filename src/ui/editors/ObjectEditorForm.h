@@ -2,7 +2,10 @@
 
 #include "core/AppSettings.h"
 #include "core/ProjectModel.h"
+#include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/ResourceEditorWindow.h"
+
+#include <memory>
 
 class QCheckBox;
 class QGroupBox;
@@ -35,10 +38,25 @@ public:
                      const AppSettings& settings,
                      QWidget* parent = nullptr);
 
+    void applyLiveEditsTo(Project& snapshot) const override;
+    QString resolvedLiveName(const Project& snapshot) const;
+    void assignSpriteName(const QString& spriteName);
+    void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
+    void onProjectResourceUpdated(ResourceCategory cat, const QString& name) override;
+    void applyCodeActionEdit(int eventType,
+                             int eventNumb,
+                             const QString& eventObjName,
+                             const QString& triggerName,
+                             int actionRow,
+                             const QString& code,
+                             const QString& whoName);
+
 signals:
     void objectCommitted(const QString& oldName, const ObjectResource& updated);
     void openResourceRequested(ResourceCategory category, const QString& resourceName);
     void createSpriteForObjectRequested(const QString& objectName);
+    void openCodeEditorRequested(const CodeEditorLaunchRequest& request);
 
 protected:
     bool validateAndCommit() override;
@@ -68,8 +86,10 @@ private:
     void refreshEventList(int selectRow = -1);
     void syncCurrentEventActionsFromWidget();
     int findEventIndex(const ObjectEvent& ev) const;
+    void launchCodeActionEditor(int actionRow);
 
     QString m_originalName;
+    std::shared_ptr<QString> m_trackedName;
     ObjectResource m_working;
     const Project* m_project = nullptr;
     AppSettings m_settings;

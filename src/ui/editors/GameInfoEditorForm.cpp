@@ -706,4 +706,11 @@ bool GameInfoEditorForm::validateAndCommit() {
     return true;
 }
 
+void GameInfoEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    if (!isDirty()) return;
+    GameInfoResource live = m_working;
+    live.rtfText = exportEditorToRtf();
+    snapshot.gameInfo = std::move(live);
+}
+
 } // namespace gmide

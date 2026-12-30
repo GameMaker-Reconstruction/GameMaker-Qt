@@ -11,10 +11,12 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QImage>
+#include <QMetaObject>
 #include <QPainter>
 #include <QSaveFile>
 #include <QSet>
 #include <QTemporaryFile>
+#include <QThread>
 #include <QtEndian>
 
 #include <algorithm>
@@ -1369,16 +1371,36 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
 #endif
     patchPeVersionInfo(pe, project.gm8Settings);
 
+    auto isCancelled = [&]() -> bool {
+        return options.cancelRequested && options.cancelRequested->load(std::memory_order_relaxed);
+    };
+
     // 2. Bake fonts on GUI thread before parallel asset compression
     QElapsedTimer assetTimer;
     assetTimer.start();
 
     const int fontSlotCount = project.fonts.slotCount();
     std::vector<BakedGm8Font> bakedFonts(static_cast<size_t>(fontSlotCount));
-    for (int i = 0; i < fontSlotCount; ++i) {
-        if (const auto* f = project.fonts.atSlot(i)) {
-            bakedFonts[static_cast<size_t>(i)] = bakeGm8Font(*f);
+    auto bakeAllFonts = [&]() {
+        for (int i = 0; i < fontSlotCount; ++i) {
+            if (const auto* f = project.fonts.atSlot(i)) {
+                bakedFonts[static_cast<size_t>(i)] = bakeGm8Font(*f);
+            }
         }
+    };
+    if (fontSlotCount > 0) {
+        if (qApp && QThread::currentThread() != qApp->thread()) {
+            if (!isCancelled()) {
+                QMetaObject::invokeMethod(qApp, bakeAllFonts, Qt::BlockingQueuedConnection);
+            }
+        } else {
+            bakeAllFonts();
+        }
+    }
+    if (isCancelled()) {
+        res.diagnostics.append({DiagnosticSeverity::Info, QString(), 0, 0, QStringLiteral("Build cancelled.")});
+        res.elapsedMs = totalTimer.elapsed();
+        return res;
     }
 
     // 3. Resolve GM 8.x extension packages (.ged + .dat) recursively
@@ -1653,6 +1675,11 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
     });
 
     res.assetPackMs = assetTimer.elapsed();
+    if (isCancelled()) {
+        res.diagnostics.append({DiagnosticSeverity::Info, QString(), 0, 0, QStringLiteral("Build cancelled.")});
+        res.elapsedMs = totalTimer.elapsed();
+        return res;
+    }
 
     // 5. Assemble inner game data stream (sub_6CDB40 + sub_6CD8AC!)
     QElapsedTimer writeTimer;

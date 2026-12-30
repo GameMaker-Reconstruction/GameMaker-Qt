@@ -25,6 +25,10 @@ public:
                      QWidget* parent = nullptr);
 
     QSize sizeHint() const override;
+    int liveOverlayPriority() const override { return 5; }
+    void applyLiveEditsTo(Project& snapshot) const override;
+    void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
 
 signals:
     void spriteCommitted(const QString& oldName, const SpriteResource& updated);

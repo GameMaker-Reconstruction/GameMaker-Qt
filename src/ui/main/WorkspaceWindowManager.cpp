@@ -92,11 +92,20 @@ void WorkspaceWindowManager::trackEditor(ResourceEditorWindow* editor,
 
     QPointer<QMdiSubWindow> subPtr(mdiSub);
     QPointer<VclPopOutWindow> popPtr(popOut);
-    connect(editor, &ResourceEditorWindow::editorClosed, this, [this, subPtr, popPtr](const QString& closedKey) {
+    ResourceEditorWindow* rawEditor = editor;
+    connect(editor, &ResourceEditorWindow::editorClosed, this, [this, rawEditor, subPtr, popPtr](const QString& closedKey) {
         if (m_destroying) {
             return;
         }
-        m_windows.remove(closedKey);
+        if (!m_windows.remove(closedKey)) {
+            for (auto it = m_windows.begin(); it != m_windows.end(); ) {
+                if (it->editor.data() == rawEditor || it->editor.isNull()) {
+                    it = m_windows.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
         if (auto* vclSub = qobject_cast<VclMdiSubWindow*>(subPtr.data())) {
             vclSub->notifyContentClosed();
         }
@@ -106,11 +115,20 @@ void WorkspaceWindowManager::trackEditor(ResourceEditorWindow* editor,
         emit openWindowsChanged();
     });
 
-    connect(editor, &QObject::destroyed, this, [this, key]() {
+    connect(editor, &QObject::destroyed, this, [this, rawEditor]() {
         if (m_destroying) {
             return;
         }
-        if (m_windows.remove(key)) {
+        bool removed = false;
+        for (auto it = m_windows.begin(); it != m_windows.end(); ) {
+            if (it->editor.data() == rawEditor || it->editor.isNull()) {
+                it = m_windows.erase(it);
+                removed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (removed) {
             emit openWindowsChanged();
         }
     });
@@ -163,6 +181,78 @@ bool WorkspaceWindowManager::closeAllEditors() {
         }
     }
     return true;
+}
+
+void WorkspaceWindowManager::notifyResourceRenamed(ResourceCategory cat,
+                                                   const QString& oldName,
+                                                   const QString& newName) {
+    if (m_destroying || oldName == newName) {
+        return;
+    }
+    const QList<QString> keys = m_windows.keys();
+    bool windowListChanged = false;
+    for (const QString& oldKey : keys) {
+        auto it = m_windows.find(oldKey);
+        if (it == m_windows.end() || !it->editor) {
+            continue;
+        }
+        QPointer<ResourceEditorWindow> ed = it->editor;
+        const QString prevTitle = ed->windowTitle();
+        ed->onProjectResourceRenamed(cat, oldName, newName);
+        if (!ed) {
+            continue;
+        }
+        const QString newKey = ed->resourceKey();
+        if (newKey != oldKey) {
+            TrackedWindow tracked = m_windows.take(oldKey);
+            m_windows.insert(newKey, tracked);
+            windowListChanged = true;
+        } else if (ed->windowTitle() != prevTitle) {
+            windowListChanged = true;
+        }
+    }
+    if (windowListChanged) {
+        emit openWindowsChanged();
+    }
+}
+
+void WorkspaceWindowManager::notifyResourceDeleted(ResourceCategory cat, const QString& name) {
+    if (m_destroying || name.isEmpty()) {
+        return;
+    }
+    QList<QPointer<ResourceEditorWindow>> snapshot;
+    for (const auto& entry : m_windows) {
+        if (entry.editor) {
+            snapshot.append(entry.editor);
+        }
+    }
+    for (const auto& ed : snapshot) {
+        if (!ed) {
+            continue;
+        }
+        if (ed->onProjectResourceDeleted(cat, name)) {
+            if (ed) {
+                ed->forceCloseWithoutPrompt();
+            }
+        }
+    }
+}
+
+void WorkspaceWindowManager::notifyResourceUpdated(ResourceCategory cat, const QString& name) {
+    if (m_destroying || name.isEmpty()) {
+        return;
+    }
+    QList<QPointer<ResourceEditorWindow>> snapshot;
+    for (const auto& entry : m_windows) {
+        if (entry.editor) {
+            snapshot.append(entry.editor);
+        }
+    }
+    for (const auto& ed : snapshot) {
+        if (ed) {
+            ed->onProjectResourceUpdated(cat, name);
+        }
+    }
 }
 
 QList<ResourceEditorWindow*> WorkspaceWindowManager::openEditors() const {

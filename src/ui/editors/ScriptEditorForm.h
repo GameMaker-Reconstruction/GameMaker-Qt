@@ -25,6 +25,9 @@ public:
                      QWidget* parent = nullptr);
 
     void applySkinAndSettings(const AppSettings& settings);
+    void applyLiveEditsTo(Project& snapshot) const override;
+    void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
 
 signals:
     void scriptCommitted(const QString& oldName, const ScriptResource& updated);

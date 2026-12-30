@@ -317,11 +317,11 @@ bool ActionParamsDialog::editAction(ActionData& inOutAction,
                                     QWidget* parent) {
     // 603 Execute Code opens full TCodeForm!
     if (inOutAction.libId == 1 && inOutAction.id == 603) {
-        const QString curCode = inOutAction.arguments.isEmpty() ? QString() : inOutAction.arguments.first().value;
-        CodeActionEditorForm dlg(tr("Execute Code"), curCode, inOutAction.whoName, true, project, settings, parent);
-        if (dlg.exec() == QDialog::Accepted) {
-            inOutAction.whoName = dlg.resultWhoName();
-            inOutAction.arguments = {{1, dlg.resultCode()}};
+        QString curCode = inOutAction.arguments.isEmpty() ? QString() : inOutAction.arguments.first().value;
+        QString curWho = inOutAction.whoName;
+        if (CodeActionEditorForm::editModal(tr("Execute Code"), curCode, curWho, true, project, settings, parent)) {
+            inOutAction.whoName = curWho;
+            inOutAction.arguments = {{1, curCode}};
             return true;
         }
         return false;

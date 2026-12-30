@@ -477,4 +477,56 @@ bool SpriteEditorForm::validateAndCommit() {
     return true;
 }
 
+void SpriteEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Sprites, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.sprites.findByName(targetName)) {
+        SpriteResource live = m_working;
+        live.name = targetName;
+        if (live.bboxMode == 0) {
+            const QRect r = computeSpriteAutoBBox(live);
+            if (r.isValid() && !r.isEmpty()) {
+                live.bboxLeft = r.left();
+                live.bboxRight = r.right();
+                live.bboxTop = r.top();
+                live.bboxBottom = r.bottom();
+            }
+        } else if (live.bboxMode == 1) {
+            live.bboxLeft = 0;
+            live.bboxTop = 0;
+            live.bboxRight = qMax(0, live.width() - 1);
+            live.bboxBottom = qMax(0, live.height() - 1);
+        }
+        *dst = std::move(live);
+    }
+}
+
+void SpriteEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                const QString& oldName,
+                                                const QString& newName) {
+    if (cat == ResourceCategory::Sprites && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Sprite Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Sprites)).arg(newName));
+    }
+}
+
+bool SpriteEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    return (cat == ResourceCategory::Sprites && name == m_originalName);
+}
+
 } // namespace gmide

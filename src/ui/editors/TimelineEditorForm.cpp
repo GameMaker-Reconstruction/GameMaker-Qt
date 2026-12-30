@@ -2,6 +2,7 @@
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
 #include "ui/editors/ActionParamsDialog.h"
+#include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/DnDActionWidgets.h"
 #include "ui/editors/ImageProcessing.h"
 
@@ -349,9 +350,80 @@ void TimelineEditorForm::onShowInformation() {
     dlg.exec();
 }
 
+void TimelineEditorForm::launchCodeActionEditor(int actionRow) {
+    if (m_currentMomentIdx < 0 || m_currentMomentIdx >= m_working.moments.size()) return;
+    syncCurrentMomentActions();
+    const auto& moment = m_working.moments[m_currentMomentIdx];
+    if (actionRow < 0 || actionRow >= moment.actions.size()) return;
+    const ActionData& act = moment.actions[actionRow];
+
+    if (!m_trackedName) m_trackedName = std::make_shared<QString>(m_originalName);
+    const int step = moment.step;
+    const QString initCode = act.arguments.isEmpty() ? QString() : act.arguments.first().value;
+    const QString initWho = act.whoName;
+    const QString tlDisplay = m_nameEdit->text().trimmed().isEmpty() ? m_originalName : m_nameEdit->text().trimmed();
+
+    QPointer<TimelineEditorForm> self(this);
+    std::shared_ptr<QString> trackedName = m_trackedName;
+
+    CodeEditorLaunchRequest req;
+    req.resourceKey = QStringLiteral("code:tl:%1:%2:%3").arg(*trackedName).arg(step).arg(actionRow);
+    req.title = tr("Execute Code: Step %1 in %2").arg(step).arg(tlDisplay);
+    req.initialCode = initCode;
+    req.initialWhoName = initWho;
+    req.showAppliesTo = true;
+    req.ownerCategory = ResourceCategory::Timelines;
+    req.ownerTrackedName = trackedName;
+    req.parentEditor = this;
+    req.onParentCommit = [self, step, actionRow](const QString& code, const QString& whoName) {
+        if (self) {
+            self->applyCodeActionEdit(step, actionRow, code, whoName);
+        }
+    };
+    req.onLiveOverlay = [self, trackedName, step, actionRow](Project& snapshot, const QString& code, const QString& whoName) {
+        const QString targetName = self ? self->resolvedLiveName(snapshot) : *trackedName;
+        if (auto* tl = snapshot.timelines.findByName(targetName)) {
+            for (auto& m : tl->moments) {
+                if (m.step == step) {
+                    if (actionRow >= 0 && actionRow < m.actions.size() &&
+                        m.actions[actionRow].libId == 1 && m.actions[actionRow].id == 603) {
+                        m.actions[actionRow].whoName = whoName;
+                        m.actions[actionRow].arguments = {{1, code}};
+                    }
+                    break;
+                }
+            }
+        }
+    };
+    emit openCodeEditorRequested(req);
+}
+
+void TimelineEditorForm::applyCodeActionEdit(int momentStep, int actionRow, const QString& code, const QString& whoName) {
+    syncCurrentMomentActions();
+    for (int i = 0; i < m_working.moments.size(); ++i) {
+        auto& m = m_working.moments[i];
+        if (m.step == momentStep) {
+            if (actionRow >= 0 && actionRow < m.actions.size() &&
+                m.actions[actionRow].libId == 1 && m.actions[actionRow].id == 603) {
+                m.actions[actionRow].whoName = whoName;
+                m.actions[actionRow].arguments = {{1, code}};
+                if (i == m_currentMomentIdx) {
+                    m_actionList->updateActionAt(actionRow, m.actions[actionRow]);
+                }
+                setDirty(true);
+            }
+            break;
+        }
+    }
+}
+
 void TimelineEditorForm::onEditAction(int actionRow) {
     if (actionRow < 0 || actionRow >= m_actionList->actions().size()) return;
     ActionData copy = m_actionList->actions().at(actionRow);
+    if (copy.libId == 1 && copy.id == 603) {
+        launchCodeActionEditor(actionRow);
+        return;
+    }
     if (ActionParamsDialog::editAction(copy, m_project, m_settings, this)) {
         m_actionList->updateActionAt(actionRow, copy);
     }
@@ -364,6 +436,12 @@ void TimelineEditorForm::onInsertPaletteAction(int libId, int actionId, int inse
     }
     const ProjectDialect dialect = m_project ? m_project->dialect : ProjectDialect::GMS14;
     ActionData act = createDefaultAction(dialect, libId, actionId);
+    if (libId == 1 && actionId == 603) {
+        const int clampedRow = qBound(0, insertRow, m_actionList->actions().size());
+        m_actionList->insertActionAt(clampedRow, act);
+        launchCodeActionEditor(clampedRow);
+        return;
+    }
     if (ActionParamsDialog::editAction(act, m_project, m_settings, this)) {
         m_actionList->insertActionAt(insertRow, act);
     }
@@ -391,7 +469,122 @@ bool TimelineEditorForm::validateAndCommit() {
     m_working.name = newName;
     emit timelineCommitted(m_originalName, m_working);
     m_originalName = newName;
+    if (m_trackedName) *m_trackedName = newName;
     return true;
+}
+
+QString TimelineEditorForm::resolvedLiveName(const Project& snapshot) const {
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && snapshot.timelines.findByName(cand)) {
+        return cand;
+    }
+    return m_originalName;
+}
+
+void TimelineEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Timelines, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.timelines.findByName(targetName)) {
+        TimelineResource live = m_working;
+        if (m_currentMomentIdx >= 0 && m_currentMomentIdx < live.moments.size()) {
+            live.moments[m_currentMomentIdx].actions = m_actionList->actions();
+        }
+        live.name = targetName;
+        *dst = std::move(live);
+    }
+}
+
+static int timelineActionArgKindForCategory(ResourceCategory cat) {
+    switch (cat) {
+    case ResourceCategory::Sprites:     return 5;
+    case ResourceCategory::Sounds:      return 6;
+    case ResourceCategory::Backgrounds: return 7;
+    case ResourceCategory::Paths:       return 8;
+    case ResourceCategory::Scripts:     return 9;
+    case ResourceCategory::Objects:     return 10;
+    case ResourceCategory::Rooms:       return 11;
+    case ResourceCategory::Fonts:       return 12;
+    case ResourceCategory::Timelines:   return 14;
+    default:                            return -1;
+    }
+}
+
+void TimelineEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                  const QString& oldName,
+                                                  const QString& newName) {
+    if (cat == ResourceCategory::Timelines && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (m_trackedName) *m_trackedName = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Time Line Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Timelines)).arg(newName));
+        return;
+    }
+
+    syncCurrentMomentActions();
+    bool changed = false;
+    const int argKind = timelineActionArgKindForCategory(cat);
+    for (auto& mom : m_working.moments) {
+        for (auto& act : mom.actions) {
+            if (cat == ResourceCategory::Objects && act.whoName == oldName) {
+                act.whoName = newName;
+                changed = true;
+            }
+            if (argKind >= 0) {
+                for (auto& arg : act.arguments) {
+                    if (arg.kind == argKind && arg.value == oldName) {
+                        arg.value = newName;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if (changed && m_currentMomentIdx >= 0 && m_currentMomentIdx < m_working.moments.size()) {
+        m_actionList->setActions(m_working.moments[m_currentMomentIdx].actions);
+    }
+}
+
+bool TimelineEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    if (cat == ResourceCategory::Timelines && name == m_originalName) {
+        return true;
+    }
+    syncCurrentMomentActions();
+    bool changed = false;
+    const int argKind = timelineActionArgKindForCategory(cat);
+    for (auto& mom : m_working.moments) {
+        for (auto& act : mom.actions) {
+            if (cat == ResourceCategory::Objects && act.whoName == name) {
+                act.whoName = QStringLiteral("self");
+                changed = true;
+            }
+            if (argKind >= 0) {
+                for (auto& arg : act.arguments) {
+                    if (arg.kind == argKind && arg.value == name) {
+                        arg.value.clear();
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if (changed && m_currentMomentIdx >= 0 && m_currentMomentIdx < m_working.moments.size()) {
+        m_actionList->setActions(m_working.moments[m_currentMomentIdx].actions);
+    }
+    return false;
 }
 
 } // namespace gmide

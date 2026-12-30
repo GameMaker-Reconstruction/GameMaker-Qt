@@ -1,5 +1,6 @@
 #include "core/ProjectModel.h"
 
+#include <algorithm>
 #include <QRandomGenerator>
 #include <QUuid>
 
@@ -560,6 +561,25 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
     return {};
 }
 
+namespace {
+
+int actionArgKindForCategory(ResourceCategory cat) {
+    switch (cat) {
+    case ResourceCategory::Sprites:     return 5;
+    case ResourceCategory::Sounds:      return 6;
+    case ResourceCategory::Backgrounds: return 7;
+    case ResourceCategory::Paths:       return 8;
+    case ResourceCategory::Scripts:     return 9;
+    case ResourceCategory::Objects:     return 10;
+    case ResourceCategory::Rooms:       return 11;
+    case ResourceCategory::Fonts:       return 12;
+    case ResourceCategory::Timelines:   return 14;
+    default:                            return -1;
+    }
+}
+
+} // namespace
+
 bool Project::renameResource(ResourceCategory cat, const QString& oldName, const QString& newName) {
     if (oldName == newName || newName.isEmpty()) {
         return false;
@@ -638,6 +658,17 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
                     if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
                 }
             }
+            for (int i = 0; i < timelines.slotCount(); ++i) {
+                if (auto* tl = timelines.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& mom : tl->moments) {
+                        for (auto& act : mom.actions) {
+                            if (act.whoName == oldName) { act.whoName = newName; refChanged = true; }
+                        }
+                    }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Timelines, tl->name);
+                }
+            }
             for (int i = 0; i < rooms.slotCount(); ++i) {
                 if (auto* rm = rooms.atSlot(i)) {
                     bool refChanged = false;
@@ -701,6 +732,42 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
     }
 
     if (ok) {
+        // Update DnD action resource-typed arguments referencing oldName
+        const int argKind = actionArgKindForCategory(cat);
+        if (argKind >= 0) {
+            for (int i = 0; i < objects.slotCount(); ++i) {
+                if (auto* o = objects.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& ev : o->events) {
+                        for (auto& act : ev.actions) {
+                            for (auto& arg : act.arguments) {
+                                if (arg.kind == argKind && arg.value == oldName) {
+                                    arg.value = newName;
+                                    refChanged = true;
+                                }
+                            }
+                        }
+                    }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
+                }
+            }
+            for (int i = 0; i < timelines.slotCount(); ++i) {
+                if (auto* tl = timelines.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& mom : tl->moments) {
+                        for (auto& act : mom.actions) {
+                            for (auto& arg : act.arguments) {
+                                if (arg.kind == argKind && arg.value == oldName) {
+                                    arg.value = newName;
+                                    refChanged = true;
+                                }
+                            }
+                        }
+                    }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Timelines, tl->name);
+                }
+            }
+        }
         if (trees.contains(cat)) {
             trees[cat].renameResource(oldName, newName);
         }
@@ -713,25 +780,139 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
 bool Project::deleteResource(ResourceCategory cat, const QString& name) {
     bool ok = false;
     switch (cat) {
-    case ResourceCategory::Sprites:     ok = sprites.removeByName(name); break;
+    case ResourceCategory::Sprites:
+        ok = sprites.removeByName(name);
+        if (ok) {
+            for (int i = 0; i < objects.slotCount(); ++i) {
+                if (auto* o = objects.atSlot(i)) {
+                    bool refChanged = false;
+                    if (o->spriteName == name) { o->spriteName.clear(); refChanged = true; }
+                    if (o->maskName == name) { o->maskName.clear(); refChanged = true; }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
+                }
+            }
+        }
+        break;
     case ResourceCategory::Sounds:      ok = sounds.removeByName(name); break;
-    case ResourceCategory::Backgrounds: ok = backgrounds.removeByName(name); break;
+    case ResourceCategory::Backgrounds:
+        ok = backgrounds.removeByName(name);
+        if (ok) {
+            for (int i = 0; i < rooms.slotCount(); ++i) {
+                if (auto* rm = rooms.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& bg : rm->backgrounds) {
+                        if (bg.bgName == name) { bg.bgName.clear(); refChanged = true; }
+                    }
+                    const int beforeTiles = rm->tiles.size();
+                    rm->tiles.erase(
+                        std::remove_if(rm->tiles.begin(), rm->tiles.end(),
+                                       [&](const RoomTile& t) { return t.bgName == name; }),
+                        rm->tiles.end());
+                    if (rm->tiles.size() != beforeTiles) refChanged = true;
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Rooms, rm->name);
+                }
+            }
+        }
+        break;
     case ResourceCategory::Paths:       ok = paths.removeByName(name); break;
     case ResourceCategory::Scripts:     ok = scripts.removeByName(name); break;
     case ResourceCategory::Shaders:     ok = shaders.removeByName(name); break;
     case ResourceCategory::Fonts:       ok = fonts.removeByName(name); break;
     case ResourceCategory::Timelines:   ok = timelines.removeByName(name); break;
-    case ResourceCategory::Objects:     ok = objects.removeByName(name); break;
+    case ResourceCategory::Objects:
+        ok = objects.removeByName(name);
+        if (ok) {
+            for (int i = 0; i < objects.slotCount(); ++i) {
+                if (auto* o = objects.atSlot(i)) {
+                    bool refChanged = false;
+                    if (o->parentName == name) { o->parentName.clear(); refChanged = true; }
+                    const int beforeEv = o->events.size();
+                    o->events.erase(
+                        std::remove_if(o->events.begin(), o->events.end(),
+                                       [&](const ObjectEvent& ev) {
+                                           return ev.eventType == 4 && ev.eventObjName == name;
+                                       }),
+                        o->events.end());
+                    if (o->events.size() != beforeEv) refChanged = true;
+                    for (auto& ev : o->events) {
+                        for (auto& act : ev.actions) {
+                            if (act.whoName == name) {
+                                act.whoName = QStringLiteral("self");
+                                refChanged = true;
+                            }
+                        }
+                    }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
+                }
+            }
+            for (int i = 0; i < timelines.slotCount(); ++i) {
+                if (auto* tl = timelines.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& mom : tl->moments) {
+                        for (auto& act : mom.actions) {
+                            if (act.whoName == name) {
+                                act.whoName = QStringLiteral("self");
+                                refChanged = true;
+                            }
+                        }
+                    }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Timelines, tl->name);
+                }
+            }
+            for (int i = 0; i < rooms.slotCount(); ++i) {
+                if (auto* rm = rooms.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& v : rm->views) {
+                        if (v.followObjName == name) { v.followObjName.clear(); refChanged = true; }
+                    }
+                    const int beforeInst = rm->instances.size();
+                    rm->instances.erase(
+                        std::remove_if(rm->instances.begin(), rm->instances.end(),
+                                       [&](const RoomInstance& inst) { return inst.objName == name; }),
+                        rm->instances.end());
+                    if (rm->instances.size() != beforeInst) refChanged = true;
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Rooms, rm->name);
+                }
+            }
+        }
+        break;
     case ResourceCategory::Rooms: {
         const int idx = rooms.indexOfName(name);
         if (idx >= 0) {
             rooms.clearSlot(idx);
             roomOrder.removeAll(idx);
             ok = true;
+            for (int i = 0; i < paths.slotCount(); ++i) {
+                if (auto* p = paths.atSlot(i)) {
+                    if (p->backRoomName == name) {
+                        p->backRoomName.clear();
+                        p->backRoomIndex = -1;
+                        dirtyState.markResourceDirty(ResourceCategory::Paths, p->name);
+                    }
+                }
+            }
         }
         break;
     }
-    case ResourceCategory::Triggers:    ok = triggers.removeByName(name); break;
+    case ResourceCategory::Triggers:
+        ok = triggers.removeByName(name);
+        if (ok) {
+            for (int i = 0; i < objects.slotCount(); ++i) {
+                if (auto* o = objects.atSlot(i)) {
+                    const int beforeEv = o->events.size();
+                    o->events.erase(
+                        std::remove_if(o->events.begin(), o->events.end(),
+                                       [&](const ObjectEvent& ev) {
+                                           return ev.eventType == 11 && ev.triggerName == name;
+                                       }),
+                        o->events.end());
+                    if (o->events.size() != beforeEv) {
+                        dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
+                    }
+                }
+            }
+        }
+        break;
     case ResourceCategory::IncludedFiles:
         for (int i = 0; i < includedFiles.size(); ++i) {
             if (includedFiles[i].name == name) {
@@ -758,6 +939,42 @@ bool Project::deleteResource(ResourceCategory cat, const QString& name) {
     }
 
     if (ok) {
+        // Clear DnD action resource-typed arguments referencing the deleted resource
+        const int argKind = actionArgKindForCategory(cat);
+        if (argKind >= 0) {
+            for (int i = 0; i < objects.slotCount(); ++i) {
+                if (auto* o = objects.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& ev : o->events) {
+                        for (auto& act : ev.actions) {
+                            for (auto& arg : act.arguments) {
+                                if (arg.kind == argKind && arg.value == name) {
+                                    arg.value.clear();
+                                    refChanged = true;
+                                }
+                            }
+                        }
+                    }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
+                }
+            }
+            for (int i = 0; i < timelines.slotCount(); ++i) {
+                if (auto* tl = timelines.atSlot(i)) {
+                    bool refChanged = false;
+                    for (auto& mom : tl->moments) {
+                        for (auto& act : mom.actions) {
+                            for (auto& arg : act.arguments) {
+                                if (arg.kind == argKind && arg.value == name) {
+                                    arg.value.clear();
+                                    refChanged = true;
+                                }
+                            }
+                        }
+                    }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Timelines, tl->name);
+                }
+            }
+        }
         if (trees.contains(cat)) {
             trees[cat].removeResource(name);
         }

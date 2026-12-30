@@ -470,4 +470,42 @@ bool SoundEditorForm::validateAndCommit() {
     return true;
 }
 
+void SoundEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Sounds, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.sounds.findByName(targetName)) {
+        SoundResource live = m_working;
+        live.name = targetName;
+        *dst = std::move(live);
+    }
+}
+
+void SoundEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                               const QString& oldName,
+                                               const QString& newName) {
+    if (cat == ResourceCategory::Sounds && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Sound Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Sounds)).arg(newName));
+    }
+}
+
+bool SoundEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    return (cat == ResourceCategory::Sounds && name == m_originalName);
+}
+
 } // namespace gmide

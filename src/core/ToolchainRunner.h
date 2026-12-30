@@ -1,13 +1,20 @@
 #pragma once
 
+#include "compiler/CompilerTypes.h"
 #include "core/AppSettings.h"
 #include "core/ProjectDialect.h"
+#include "core/ProjectModel.h"
 
 #include <QByteArray>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QThread>
+#include <QVector>
+#include <atomic>
+#include <memory>
 
 namespace gmide {
 
@@ -30,6 +37,9 @@ struct BuildRequest {
     int texturePageSize = 2048; // From active GMS config
     bool shortCircuit = true;   // From option_shortcircuit
     AppSettings settings;
+    // Optional in-memory Project snapshot (with uncommitted editor overlays applied).
+    // When provided, compilation runs directly in-process on a background thread without re-reading disk.
+    std::shared_ptr<Project> projectSnapshot;
 };
 
 // Cross-platform built-in compiler (gm-compiler) & runtime orchestrator for GMS 1.4 and GM 8.0/8.1/8.2.
@@ -76,8 +86,8 @@ private:
 
     void startGmsBuild();
     void startGm8Build();
-    void onCompilerFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void onCompilerError(QProcess::ProcessError error);
+    void startInProcessCompile(const compiler::CompileOptions& compileOpts);
+    void onInProcessCompileFinished(quint64 generation, const compiler::CompileResult& result);
     void onRunnerFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onRunnerError(QProcess::ProcessError error);
 
@@ -103,9 +113,11 @@ private:
     QString m_buildCacheDir;
     QString m_buildOutputDir;
 
-    QProcess* m_compilerProc = nullptr;
     QProcess* m_runnerProc = nullptr;
     QProcess* m_debuggerProc = nullptr;
+    QVector<QPointer<QThread>> m_compileThreads;
+    std::shared_ptr<std::atomic<bool>> m_cancelFlag;
+    quint64 m_buildGen = 0;
 
     QByteArray m_stdoutPending;
     QByteArray m_stderrPending;

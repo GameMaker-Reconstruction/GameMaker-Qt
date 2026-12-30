@@ -522,9 +522,10 @@ InstanceOrderDialog::InstanceOrderDialog(const QVector<RoomInstance>& instances,
         auto& inst = m_instances[row];
         const QString title = tr("Creation Code: %1 (%2)")
                                   .arg(inst.objName, inst.name.isEmpty() ? QString::number(inst.id) : inst.name);
-        CodeActionEditorForm dlg(title, inst.creationCode, QStringLiteral("self"), false, m_project, m_settings, this);
-        if (dlg.exec() == QDialog::Accepted) {
-            inst.creationCode = dlg.resultCode();
+        QString code = inst.creationCode;
+        QString who = QStringLiteral("self");
+        if (CodeActionEditorForm::editModal(title, code, who, false, m_project, m_settings, this)) {
+            inst.creationCode = code;
         }
     });
 
@@ -3776,17 +3777,33 @@ void RoomEditorForm::onChooseViewFollowObject() {
 }
 
 void RoomEditorForm::onEditRoomCreationCode() {
-    CodeActionEditorForm dlg(tr("Creation Code for Room: %1").arg(m_room.name),
-                             m_room.creationCode,
-                             QStringLiteral("self"),
-                             false,
-                             m_project,
-                             m_settings,
-                             this);
-    if (dlg.exec() == QDialog::Accepted) {
-        m_room.creationCode = dlg.resultCode();
-        setDirty(true);
-    }
+    if (!m_trackedName) m_trackedName = std::make_shared<QString>(m_originalName);
+    const QString rmDisplay = m_nameEdit->text().trimmed().isEmpty() ? m_room.name : m_nameEdit->text().trimmed();
+    QPointer<RoomEditorForm> self(this);
+    std::shared_ptr<QString> trackedName = m_trackedName;
+
+    CodeEditorLaunchRequest req;
+    req.resourceKey = QStringLiteral("code:room:%1:creation").arg(*trackedName);
+    req.title = tr("Creation Code for Room: %1").arg(rmDisplay);
+    req.initialCode = m_room.creationCode;
+    req.initialWhoName = QStringLiteral("self");
+    req.showAppliesTo = false;
+    req.ownerCategory = ResourceCategory::Rooms;
+    req.ownerTrackedName = trackedName;
+    req.parentEditor = this;
+    req.onParentCommit = [self](const QString& code, const QString&) {
+        if (self) {
+            self->m_room.creationCode = code;
+            self->setDirty(true);
+        }
+    };
+    req.onLiveOverlay = [self, trackedName](Project& snapshot, const QString& code, const QString&) {
+        const QString targetName = self ? self->resolvedLiveName(snapshot) : *trackedName;
+        if (auto* rm = snapshot.rooms.findByName(targetName)) {
+            rm->creationCode = code;
+        }
+    };
+    emit openCodeEditorRequested(req);
 }
 
 void RoomEditorForm::onOpenInstanceOrder() {
@@ -4155,16 +4172,46 @@ void RoomEditorForm::showTileContextMenu(const QPoint& globalPos, const QPoint& 
 
 void RoomEditorForm::editInstanceCreationCode(int instIdx) {
     if (instIdx < 0 || instIdx >= m_room.instances.size()) return;
-    auto& inst = m_room.instances[instIdx];
+    if (!m_trackedName) m_trackedName = std::make_shared<QString>(m_originalName);
+    const auto& inst = m_room.instances[instIdx];
+    const quint32 instId = inst.id;
     const QString idStr = inst.name.isEmpty() ? QString::number(inst.id) : inst.name;
-    CodeActionEditorForm dlg(tr("Creation Code: %1 (%2)").arg(inst.objName, idStr),
-                             inst.creationCode, QStringLiteral("self"), false, m_project, m_settings, this);
-    if (dlg.exec() == QDialog::Accepted) {
-        pushUndoSnapshot();
-        inst.creationCode = dlg.resultCode();
-        setDirty(true);
-        refreshCanvasAndMinimap();
-    }
+    QPointer<RoomEditorForm> self(this);
+    std::shared_ptr<QString> trackedName = m_trackedName;
+
+    CodeEditorLaunchRequest req;
+    req.resourceKey = QStringLiteral("code:room:%1:inst:%2").arg(*trackedName).arg(instId);
+    req.title = tr("Creation Code: %1 (%2)").arg(inst.objName, idStr);
+    req.initialCode = inst.creationCode;
+    req.initialWhoName = QStringLiteral("self");
+    req.showAppliesTo = false;
+    req.ownerCategory = ResourceCategory::Rooms;
+    req.ownerTrackedName = trackedName;
+    req.parentEditor = this;
+    req.onParentCommit = [self, instId](const QString& code, const QString&) {
+        if (!self) return;
+        for (auto& cur : self->m_room.instances) {
+            if (cur.id == instId) {
+                self->pushUndoSnapshot();
+                cur.creationCode = code;
+                self->setDirty(true);
+                self->refreshCanvasAndMinimap();
+                break;
+            }
+        }
+    };
+    req.onLiveOverlay = [self, trackedName, instId](Project& snapshot, const QString& code, const QString&) {
+        const QString targetName = self ? self->resolvedLiveName(snapshot) : *trackedName;
+        if (auto* rm = snapshot.rooms.findByName(targetName)) {
+            for (auto& cur : rm->instances) {
+                if (cur.id == instId) {
+                    cur.creationCode = code;
+                    break;
+                }
+            }
+        }
+    };
+    emit openCodeEditorRequested(req);
 }
 
 void RoomEditorForm::editInstanceProperties(int instIdx) {
@@ -4303,7 +4350,224 @@ bool RoomEditorForm::validateAndCommit() {
 
     emit roomCommitted(m_originalName, m_room);
     m_originalName = m_room.name;
+    if (m_trackedName) *m_trackedName = m_room.name;
     return true;
+}
+
+QString RoomEditorForm::resolvedLiveName(const Project& snapshot) const {
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && snapshot.rooms.findByName(cand)) {
+        return cand;
+    }
+    return m_originalName;
+}
+
+void RoomEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Rooms, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.rooms.findByName(targetName)) {
+        RoomResource live = m_room;
+        live.name = targetName;
+        live.width = qMax(1, m_widthEdit->text().toInt());
+        live.height = qMax(1, m_heightEdit->text().toInt());
+        live.speed = qMax(1, m_speedEdit->text().toInt());
+        live.hSnap = qMax(1, m_hSnapEdit->text().toInt());
+        live.vSnap = qMax(1, m_vSnapEdit->text().toInt());
+        *dst = std::move(live);
+    }
+}
+
+void RoomEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                              const QString& oldName,
+                                              const QString& newName) {
+    if (cat == ResourceCategory::Rooms && oldName == m_originalName) {
+        const bool nameMatchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_room.name = newName;
+        if (m_trackedName) *m_trackedName = newName;
+        if (nameMatchesOrig) {
+            m_updatingUi = true;
+            m_nameEdit->setText(newName);
+            m_updatingUi = false;
+        }
+        setWindowTitle(tr("Room Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Rooms)).arg(newName));
+        return;
+    }
+
+    if (cat == ResourceCategory::Objects) {
+        for (auto& inst : m_room.instances) {
+            if (inst.objName == oldName) inst.objName = newName;
+        }
+        for (auto& v : m_room.views) {
+            if (v.followObjName == oldName) v.followObjName = newName;
+        }
+        for (auto& inst : m_clipboardInstances) {
+            if (inst.objName == oldName) inst.objName = newName;
+        }
+        for (auto& u : m_undoStack) {
+            for (auto& inst : u.instances) {
+                if (inst.objName == oldName) inst.objName = newName;
+            }
+        }
+        if (m_activeObjName == oldName) {
+            m_activeObjName = newName;
+            if (m_objNamePanel) m_objNamePanel->setText(newName);
+        }
+        refreshObjectTabInspector();
+        refreshViewsTab();
+        refreshCanvasAndMinimap();
+        return;
+    }
+
+    if (cat == ResourceCategory::Backgrounds) {
+        for (auto& bg : m_room.backgrounds) {
+            if (bg.bgName == oldName) bg.bgName = newName;
+        }
+        for (auto& t : m_room.tiles) {
+            if (t.bgName == oldName) t.bgName = newName;
+        }
+        for (auto& u : m_undoStack) {
+            for (auto& t : u.tiles) {
+                if (t.bgName == oldName) t.bgName = newName;
+            }
+        }
+        if (m_activeTileset == oldName) {
+            m_activeTileset = newName;
+            if (m_tilesetNamePanel) m_tilesetNamePanel->setText(newName);
+            if (m_tileSelector) {
+                m_tileSelector->setBackground(m_project ? m_project->backgrounds.findByName(newName) : nullptr);
+            }
+        }
+        refreshBackgroundsTab();
+        refreshCanvasAndMinimap();
+        return;
+    }
+
+    if (cat == ResourceCategory::Sprites) {
+        refreshObjectTabInspector();
+        refreshCanvasAndMinimap();
+    }
+}
+
+bool RoomEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    if (cat == ResourceCategory::Rooms && name == m_originalName) {
+        return true;
+    }
+
+    if (cat == ResourceCategory::Objects) {
+        // Remove instances of the deleted object while preserving selection indices for surviving instances
+        QVector<RoomInstance> kept;
+        kept.reserve(m_room.instances.size());
+        QSet<int> newSel;
+        int newPrimary = -1;
+        for (int i = 0; i < m_room.instances.size(); ++i) {
+            if (m_room.instances[i].objName == name) {
+                continue;
+            }
+            const int newIdx = kept.size();
+            kept.append(m_room.instances[i]);
+            if (m_selectedInstances.contains(i)) {
+                newSel.insert(newIdx);
+            }
+            if (i == m_primaryInstance) {
+                newPrimary = newIdx;
+            }
+        }
+        if (newPrimary < 0 && !newSel.isEmpty()) {
+            newPrimary = *newSel.constBegin();
+        }
+        m_room.instances = std::move(kept);
+        m_selectedInstances = std::move(newSel);
+        m_primaryInstance = newPrimary;
+
+        for (auto& v : m_room.views) {
+            if (v.followObjName == name) v.followObjName.clear();
+        }
+        m_clipboardInstances.erase(
+            std::remove_if(m_clipboardInstances.begin(), m_clipboardInstances.end(),
+                           [&](const RoomInstance& inst) { return inst.objName == name; }),
+            m_clipboardInstances.end());
+        for (auto& u : m_undoStack) {
+            u.instances.erase(
+                std::remove_if(u.instances.begin(), u.instances.end(),
+                               [&](const RoomInstance& inst) { return inst.objName == name; }),
+                u.instances.end());
+        }
+        if (m_activeObjName == name) {
+            m_activeObjName.clear();
+            if (m_project) {
+                const QStringList remaining = m_project->objects.activeNames();
+                if (!remaining.isEmpty()) {
+                    m_activeObjName = remaining.first();
+                }
+            }
+            if (m_objNamePanel) {
+                m_objNamePanel->setText(m_activeObjName.isEmpty() ? tr("<select and move>") : m_activeObjName);
+            }
+        }
+        refreshObjectTabInspector();
+        refreshViewsTab();
+        refreshCanvasAndMinimap();
+        return false;
+    }
+
+    if (cat == ResourceCategory::Backgrounds) {
+        for (auto& bg : m_room.backgrounds) {
+            if (bg.bgName == name) bg.bgName.clear();
+        }
+        QVector<RoomTile> keptTiles;
+        keptTiles.reserve(m_room.tiles.size());
+        int newSelTile = -1;
+        for (int i = 0; i < m_room.tiles.size(); ++i) {
+            if (m_room.tiles[i].bgName == name) {
+                continue;
+            }
+            const int newIdx = keptTiles.size();
+            keptTiles.append(m_room.tiles[i]);
+            if (i == m_selectedTile) {
+                newSelTile = newIdx;
+            }
+        }
+        m_room.tiles = std::move(keptTiles);
+        m_selectedTile = newSelTile;
+
+        for (auto& u : m_undoStack) {
+            u.tiles.erase(
+                std::remove_if(u.tiles.begin(), u.tiles.end(),
+                               [&](const RoomTile& t) { return t.bgName == name; }),
+                u.tiles.end());
+        }
+        if (m_activeTileset == name) {
+            m_activeTileset.clear();
+            if (m_tilesetNamePanel) m_tilesetNamePanel->setText(tr("<select and move>"));
+            if (m_tileSelector) m_tileSelector->setBackground(nullptr);
+        }
+        refreshBackgroundsTab();
+        refreshCanvasAndMinimap();
+        return false;
+    }
+
+    if (cat == ResourceCategory::Sprites) {
+        refreshObjectTabInspector();
+        refreshCanvasAndMinimap();
+    }
+    return false;
+}
+
+void RoomEditorForm::onProjectResourceUpdated(ResourceCategory cat, const QString& name) {
+    if (cat == ResourceCategory::Backgrounds && name == m_activeTileset && m_tileSelector && m_project) {
+        m_tileSelector->setBackground(m_project->backgrounds.findByName(m_activeTileset));
+    }
+    if (cat == ResourceCategory::Objects || cat == ResourceCategory::Sprites || cat == ResourceCategory::Backgrounds) {
+        refreshObjectTabInspector();
+        refreshCanvasAndMinimap();
+    }
 }
 
 } // namespace gmide

@@ -30,8 +30,6 @@ add_library(gmide_core STATIC
     src/core/ProjectDialect.cpp
     src/core/ProjectModel.h
     src/core/ProjectModel.cpp
-    src/core/ToolchainRunner.h
-    src/core/ToolchainRunner.cpp
 )
 target_include_directories(gmide_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gmide_core PUBLIC Qt6::Core Qt6::Gui)
@@ -173,6 +171,8 @@ add_library(gmide_compiler STATIC
     src/compiler/backends/gms14/Gms14IffBackend.cpp
     src/compiler/backends/gm8/Gm8ExeBackend.h
     src/compiler/backends/gm8/Gm8ExeBackend.cpp
+    src/core/ToolchainRunner.h
+    src/core/ToolchainRunner.cpp
 )
 target_include_directories(gmide_compiler
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src

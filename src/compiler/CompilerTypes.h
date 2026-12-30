@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 
@@ -47,6 +48,7 @@ struct CompileOptions {
     QString gm8RunnerDataPath; // Path to GM 8.x rundata file or directory containing rundata & dxdata
     QString gm8DxDataPath;     // Optional explicit path to GM 8.x dxdata (defaults to sibling of rundata)
 
+    std::atomic<bool>* cancelRequested = nullptr; // Optional cooperative cancellation flag
     std::function<void(const QString&)> onLog;
 };
 

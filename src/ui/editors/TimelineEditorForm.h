@@ -2,7 +2,10 @@
 
 #include "core/AppSettings.h"
 #include "core/ProjectModel.h"
+#include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/ResourceEditorWindow.h"
+
+#include <memory>
 
 class QLineEdit;
 class QListWidget;
@@ -22,8 +25,15 @@ public:
                        const AppSettings& settings,
                        QWidget* parent = nullptr);
 
+    void applyLiveEditsTo(Project& snapshot) const override;
+    QString resolvedLiveName(const Project& snapshot) const;
+    void applyCodeActionEdit(int momentStep, int actionRow, const QString& code, const QString& whoName);
+    void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
+
 signals:
     void timelineCommitted(const QString& oldName, const TimelineResource& updated);
+    void openCodeEditorRequested(const CodeEditorLaunchRequest& request);
 
 protected:
     bool validateAndCommit() override;
@@ -46,6 +56,9 @@ private slots:
 
 private:
     void syncCurrentMomentActions();
+    void launchCodeActionEditor(int actionRow);
+
+    std::shared_ptr<QString> m_trackedName;
     void sortAndRefreshMoments(int selectStep = -1);
 
     QString m_originalName;

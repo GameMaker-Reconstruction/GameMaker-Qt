@@ -9,6 +9,7 @@ class QMdiSubWindow;
 
 namespace gmide {
 
+enum class ResourceCategory;
 class ResourceEditorWindow;
 class VclPopOutWindow;
 
@@ -32,6 +33,11 @@ public:
     void tileAllWindows();
     bool closeAllEditors();
     void refreshSkinForSubWindows();
+
+    // Propagates project resource lifecycle events to all open editors (and re-keys / closes as needed).
+    void notifyResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName);
+    void notifyResourceDeleted(ResourceCategory cat, const QString& name);
+    void notifyResourceUpdated(ResourceCategory cat, const QString& name);
 
     QList<ResourceEditorWindow*> openEditors() const;
 

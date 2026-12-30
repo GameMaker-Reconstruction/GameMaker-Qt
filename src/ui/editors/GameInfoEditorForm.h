@@ -20,6 +20,8 @@ public:
                        ProjectDialect dialect,
                        QWidget* parent = nullptr);
 
+    void applyLiveEditsTo(Project& snapshot) const override;
+
 signals:
     void gameInfoCommitted(const GameInfoResource& updated);
 

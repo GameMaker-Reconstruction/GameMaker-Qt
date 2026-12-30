@@ -68,6 +68,10 @@ public:
                         const Project* project,
                         QWidget* parent = nullptr);
 
+    void applyLiveEditsTo(Project& snapshot) const override;
+    void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
+
 signals:
     void extensionCommitted(const QString& oldName, const ExtensionResource& updated);
 

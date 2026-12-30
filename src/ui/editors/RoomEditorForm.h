@@ -3,7 +3,10 @@
 #include "core/AppSettings.h"
 #include "core/ProjectModel.h"
 #include "skin/VclWindowFrame.h"
+#include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/ResourceEditorWindow.h"
+
+#include <memory>
 
 #include <QColor>
 #include <QPoint>
@@ -108,10 +111,18 @@ public:
                    QWidget* parent = nullptr);
 
     const RoomResource& workingRoom() const { return m_room; }
+    int liveOverlayPriority() const override { return -5; }
+    void applyLiveEditsTo(Project& snapshot) const override;
+    QString resolvedLiveName(const Project& snapshot) const;
+
+    void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
+    bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
+    void onProjectResourceUpdated(ResourceCategory cat, const QString& name) override;
 
 signals:
     void roomCommitted(const QString& oldName, const RoomResource& updatedRoom);
     void openResourceRequested(ResourceCategory cat, const QString& name);
+    void openCodeEditorRequested(const CodeEditorLaunchRequest& request);
 
 protected:
     bool validateAndCommit() override;
@@ -183,6 +194,7 @@ private:
     AppSettings m_settings;
     DialectFeatureProfile m_profile;
     QString m_originalName;
+    std::shared_ptr<QString> m_trackedName;
     RoomResource m_room;
 
     // Active editing state

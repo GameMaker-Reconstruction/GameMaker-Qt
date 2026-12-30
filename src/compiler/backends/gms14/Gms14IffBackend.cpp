@@ -10,14 +10,17 @@
 #include "compiler/frontend/GmlParser.h"
 #include "formats/FontAtlasBaker.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QThread>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -356,11 +359,21 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
     for (int i = 0; i < project.shaders.slotCount(); ++i) {
         if (const auto* r = project.shaders.atSlot(i)) shaders.append(r);
     }
+    auto isCancelled = [&]() -> bool {
+        return options.cancelRequested && options.cancelRequested->load(std::memory_order_relaxed);
+    };
+
     for (int i = 0; i < project.fonts.slotCount(); ++i) {
         if (const auto* r = project.fonts.atSlot(i)) {
             FontResource copy = *r;
-            if (copy.atlasImage.isNull() || copy.glyphs.isEmpty()) {
-                FontAtlasBaker::bake(copy);
+            if (copy.atlasDirty || copy.atlasImage.isNull() || copy.glyphs.isEmpty()) {
+                if (qApp && QThread::currentThread() != qApp->thread()) {
+                    QMetaObject::invokeMethod(qApp, [&copy]() {
+                        FontAtlasBaker::bake(copy);
+                    }, Qt::BlockingQueuedConnection);
+                } else {
+                    FontAtlasBaker::bake(copy);
+                }
             }
             fonts.append(std::move(copy));
         }
@@ -475,6 +488,12 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
     result.texturePackMs = texTimer.elapsed();
     result.texturePageCount = packer.pages().size();
     result.tpagEntryCount = packer.tpagEntries().size();
+
+    if (isCancelled()) {
+        result.diagnostics.append({DiagnosticSeverity::Info, QString(), 0, 0, QStringLiteral("Build cancelled.")});
+        result.elapsedMs = totalTimer.elapsed();
+        return result;
+    }
 
     if (options.verbose) {
         log(QStringLiteral("Packed %1 unique image(s) -> %2 TPAG entry(ies) across %3 texture page(s) in %4 ms%5.")
@@ -701,6 +720,11 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
     }
 
     result.assetPackMs = assetTimer.elapsed();
+    if (isCancelled()) {
+        result.diagnostics.append({DiagnosticSeverity::Info, QString(), 0, 0, QStringLiteral("Build cancelled.")});
+        result.elapsedMs = totalTimer.elapsed();
+        return result;
+    }
 
     // ------------------------------------------------------------------------
     // 3b. Compile all GML scripts, DnD object events, timelines, room/instance
@@ -1092,6 +1116,12 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         log(QStringLiteral("Compiled %1 GML code unit(s) into VM v16 bytecode in %2 ms.")
                 .arg(codeUnits.size())
                 .arg(result.codeCompileMs));
+    }
+
+    if (isCancelled()) {
+        result.diagnostics.append({DiagnosticSeverity::Info, QString(), 0, 0, QStringLiteral("Build cancelled.")});
+        result.elapsedMs = totalTimer.elapsed();
+        return result;
     }
 
     // ------------------------------------------------------------------------

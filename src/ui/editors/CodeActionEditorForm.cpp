@@ -3,6 +3,7 @@
 #include "skin/VclWindowFrame.h"
 #include "ui/code/CodeEditorWidget.h"
 #include "ui/code/GmlDictionary.h"
+#include "ui/editors/DnDActionWidgets.h"
 
 #include <QCloseEvent>
 #include <QFile>
@@ -12,7 +13,6 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
-#include <QPainter>
 #include <QRadioButton>
 #include <QToolBar>
 #include <QToolButton>
@@ -20,27 +20,30 @@
 
 namespace gmide {
 
-CodeActionEditorForm::CodeActionEditorForm(const QString& title,
+CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
+                                           const QString& title,
                                            const QString& initialCode,
                                            const QString& initialWhoName,
                                            bool showAppliesTo,
                                            const Project* project,
                                            const AppSettings& settings,
+                                           CommitCallback onCommit,
+                                           LiveOverlayCallback onLiveOverlay,
                                            QWidget* parent)
-    : QDialog(parent),
+    : ResourceEditorWindow(resourceKey, parent),
       m_project(project),
       m_settings(settings),
-      m_showAppliesTo(showAppliesTo) {
+      m_showAppliesTo(showAppliesTo),
+      m_onCommit(std::move(onCommit)),
+      m_onLiveOverlay(std::move(onLiveOverlay)) {
+    setIsCodeEditor(true);
+    setSkipClosePrompt(settings.noPromptClosingCodeEditor);
     setWindowTitle(title);
-    setWindowIcon(SkinManager::instance().appIcon());
     resize(825, 420); // Exact TCodeForm.json ClientWidth x height
 
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
-
-    m_titleBar = new VclTitleBar(this, VclTitleBar::AllButtons, false, this);
-    outer->addWidget(m_titleBar, 0);
 
     auto& skin = SkinManager::instance();
 
@@ -57,7 +60,7 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& title,
 
     QAction* actOk = m_toolBar->addAction(skin.toolbarIcon(18), tr("OK"));
     actOk->setToolTip(tr("OK, Save changes"));
-    connect(actOk, &QAction::triggered, this, &CodeActionEditorForm::onAcceptAndClose);
+    connect(actOk, &QAction::triggered, this, &ResourceEditorWindow::acceptAndClose);
     m_toolBar->addSeparator();
 
     QAction* actLoad = m_toolBar->addAction(skin.toolbarIcon(1), tr("Load"));
@@ -125,9 +128,9 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& title,
         }
 
         connect(m_whoMenuBtn, &QToolButton::clicked, this, &CodeActionEditorForm::onChooseObjectPopup);
-        connect(m_whoSelf, &QRadioButton::toggled, this, [this]() { m_dirty = true; });
-        connect(m_whoOther, &QRadioButton::toggled, this, [this]() { m_dirty = true; });
-        connect(m_whoObject, &QRadioButton::toggled, this, [this]() { m_dirty = true; });
+        connect(m_whoSelf, &QRadioButton::toggled, this, [this]() { setDirty(true); });
+        connect(m_whoOther, &QRadioButton::toggled, this, [this]() { setDirty(true); });
+        connect(m_whoObject, &QRadioButton::toggled, this, [this]() { setDirty(true); });
 
         topLay->addWidget(whoPanel, 0);
     }
@@ -179,7 +182,7 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& title,
     });
     connect(m_editor, &QPlainTextEdit::cursorPositionChanged, this, &CodeActionEditorForm::onUpdateCursorStatus);
     connect(m_editor, &CodeEditorWidget::calltipChanged, this, &CodeActionEditorForm::onCalltipChanged);
-    connect(m_editor, &QPlainTextEdit::textChanged, this, [this]() { m_dirty = true; });
+    connect(m_editor, &QPlainTextEdit::textChanged, this, [this]() { setDirty(true); });
 
     connect(m_searchPanel, &CodeSearchPanel::searchPatternChanged, m_editor, &CodeEditorWidget::setSearchHighlight);
     connect(m_searchPanel, &CodeSearchPanel::findRequested, this, [this](int mode) {
@@ -194,9 +197,7 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& title,
                                         m_searchPanel->caseSensitive(), m_searchPanel->wholeWord());
     });
 
-    m_borderCtrl = new VclWindowBorderController(this, m_titleBar, true, this);
-    m_borderCtrl->applyCurrentSkin();
-    m_dirty = false;
+    setDirty(false);
 }
 
 QString CodeActionEditorForm::resultCode() const {
@@ -216,29 +217,149 @@ QString CodeActionEditorForm::resultWhoName() const {
     return QStringLiteral("self");
 }
 
-void CodeActionEditorForm::onAcceptAndClose() {
-    m_accepted = true;
-    m_dirty = false;
-    accept();
+void CodeActionEditorForm::applySkinAndSettings(const AppSettings& settings) {
+    m_settings = settings;
+    setSkipClosePrompt(settings.noPromptClosingCodeEditor);
+    m_editor->applyPaletteAndFont(SkinManager::instance().codePalette(), settings);
+}
+
+void CodeActionEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    if (m_onLiveOverlay) {
+        m_onLiveOverlay(snapshot, resultCode(), resultWhoName());
+    }
+}
+
+void CodeActionEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                    const QString& oldName,
+                                                    const QString& newName) {
+    if (m_ownerTrackedName && cat == m_ownerCategory &&
+        (*m_ownerTrackedName == oldName || *m_ownerTrackedName == newName)) {
+        *m_ownerTrackedName = newName;
+        QString t = windowTitle();
+        if (t.endsWith(oldName)) {
+            t.chop(oldName.size());
+            t.append(newName);
+            setWindowTitle(t);
+        }
+        // Keep resourceKey aligned so re-clicking the action focuses this existing window
+        const QString key = resourceKey();
+        const QString oldToken = QLatin1Char(':') + oldName + QLatin1Char(':');
+        const QString newToken = QLatin1Char(':') + newName + QLatin1Char(':');
+        if (key.contains(oldToken)) {
+            QString updatedKey = key;
+            updatedKey.replace(updatedKey.indexOf(oldToken), oldToken.size(), newToken);
+            setResourceKey(updatedKey);
+        }
+    }
+    if (cat == ResourceCategory::Objects && m_showAppliesTo && m_whoNameEdit &&
+        m_whoNameEdit->text() == oldName) {
+        m_whoNameEdit->setText(newName);
+    }
+}
+
+bool CodeActionEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    if (m_ownerTrackedName && cat == m_ownerCategory && *m_ownerTrackedName == name) {
+        return true; // Owner resource deleted -> force-close child code window
+    }
+    if (cat == ResourceCategory::Objects && m_showAppliesTo && m_whoNameEdit &&
+        m_whoNameEdit->text() == name) {
+        m_whoNameEdit->clear();
+        if (m_whoSelf) {
+            m_whoSelf->blockSignals(true);
+            m_whoSelf->setChecked(true);
+            m_whoSelf->blockSignals(false);
+        }
+    }
+    return false;
+}
+
+bool CodeActionEditorForm::validateAndCommit() {
+    if (m_onCommit) {
+        m_onCommit(resultCode(), resultWhoName());
+    }
+    return true;
+}
+
+bool CodeActionEditorForm::editModal(const QString& title,
+                                     QString& inOutCode,
+                                     QString& inOutWhoName,
+                                     bool showAppliesTo,
+                                     const Project* project,
+                                     const AppSettings& settings,
+                                     QWidget* parent) {
+    class ModalCodeDialog : public VclDialog {
+    public:
+        explicit ModalCodeDialog(QWidget* p) : VclDialog(p, VclTitleBar::AllButtons, true) {}
+        CodeActionEditorForm* form = nullptr;
+        bool committedOk = false;
+    protected:
+        void closeEvent(QCloseEvent* ev) override {
+            if (!committedOk && form && form->isDirty()) {
+                if (!form->close()) {
+                    ev->ignore();
+                    return;
+                }
+            }
+            VclDialog::closeEvent(ev);
+        }
+    };
+
+    ModalCodeDialog dlg(parent);
+    dlg.setWindowTitle(title);
+    dlg.resize(833, 454);
+
+    auto* lay = new QVBoxLayout(dlg.contentWidget());
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+
+    bool accepted = false;
+    QString finalCode = inOutCode;
+    QString finalWho = inOutWhoName;
+
+    auto* form = new CodeActionEditorForm(
+        QStringLiteral("modal:code"),
+        title,
+        inOutCode,
+        inOutWhoName,
+        showAppliesTo,
+        project,
+        settings,
+        [&](const QString& code, const QString& who) {
+            finalCode = code;
+            finalWho = who;
+            accepted = true;
+            dlg.committedOk = true;
+        },
+        {},
+        dlg.contentWidget());
+    form->setAttribute(Qt::WA_DeleteOnClose, false);
+    dlg.form = form;
+    lay->addWidget(form, 1);
+
+    QObject::connect(form, &ResourceEditorWindow::committed, &dlg, &QDialog::accept);
+    QObject::connect(form, &ResourceEditorWindow::editorClosed, &dlg, [&dlg]() {
+        if (!dlg.committedOk) {
+            dlg.reject();
+        }
+    });
+
+    dlg.exec();
+    if (accepted) {
+        inOutCode = finalCode;
+        inOutWhoName = finalWho;
+        return true;
+    }
+    return false;
 }
 
 void CodeActionEditorForm::onChooseObjectPopup() {
     QMenu menu(this);
-    if (m_project) {
-        const QStringList names = m_project->objects.activeNames();
-        if (names.isEmpty()) {
-            menu.addAction(tr("<no objects>"))->setEnabled(false);
-        } else {
-            for (const QString& objName : names) {
-                QAction* a = menu.addAction(objName);
-                connect(a, &QAction::triggered, this, [this, objName]() {
-                    m_whoObject->setChecked(true);
-                    m_whoNameEdit->setText(objName);
-                    m_dirty = true;
-                });
-            }
-        }
-    }
+    populateResourcePickerMenu(&menu, m_project, ResourceCategory::Objects, false, QString(),
+        [this](const QString& objName) {
+            m_whoObject->setChecked(true);
+            m_whoNameEdit->setText(objName);
+            setDirty(true);
+        });
     menu.exec(m_whoMenuBtn->mapToGlobal(QPoint(0, m_whoMenuBtn->height())));
 }
 
@@ -249,7 +370,7 @@ void CodeActionEditorForm::onLoadFromFile() {
     QFile f(path);
     if (f.open(QIODevice::ReadOnly)) {
         m_editor->setPlainText(QString::fromUtf8(f.readAll()));
-        m_dirty = true;
+        setDirty(true);
     }
 }
 
@@ -275,7 +396,7 @@ void CodeActionEditorForm::onCheckSyntax() {
     m_editor->setTextCursor(tc);
     m_editor->setFocus();
     VclMessageBox::warning(this, tr("Syntax Error"),
-                         tr("Line %1, Col %2: %3").arg(first.line).arg(first.column).arg(first.message));
+                           tr("Line %1, Col %2: %3").arg(first.line).arg(first.column).arg(first.message));
 }
 
 void CodeActionEditorForm::onToggleFindPanel() {
@@ -312,37 +433,6 @@ void CodeActionEditorForm::onCalltipChanged(const QString& signature, int active
         formatted.append(i == activeArg ? QStringLiteral("<b>%1</b>").arg(esc) : esc);
     }
     m_calltipLabel->setText(QStringLiteral("%1(%2)").arg(fnName, formatted.join(QStringLiteral(", "))));
-}
-
-void CodeActionEditorForm::paintEvent(QPaintEvent* event) {
-    QDialog::paintEvent(event);
-    if (m_borderCtrl) {
-        QPainter p(this);
-        m_borderCtrl->paintBorders(p);
-    }
-}
-
-void CodeActionEditorForm::closeEvent(QCloseEvent* event) {
-    if (m_accepted || !m_dirty || m_settings.noPromptClosingCodeEditor) {
-        QDialog::closeEvent(event);
-        return;
-    }
-    const auto reply = VclMessageBox::question(
-        this,
-        tr("Save Changes"),
-        tr("Close '%1' without saving changes?\n\nYes = Save changes, No = Discard changes, Cancel = Stay open.")
-            .arg(windowTitle()),
-        QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
-        QMessageBox::Yes);
-    if (reply == QMessageBox::Yes) {
-        m_accepted = true;
-        m_dirty = false;
-        accept();
-    } else if (reply == QMessageBox::No) {
-        reject();
-    } else {
-        event->ignore();
-    }
 }
 
 } // namespace gmide

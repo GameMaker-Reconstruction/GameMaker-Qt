@@ -12,6 +12,7 @@
 #include "ui/dialogs/PreferencesDialog.h"
 #include "ui/dialogs/ProgressDialog.h"
 #include "ui/editors/BackgroundEditorForm.h"
+#include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/DnDActionWidgets.h"
 #include "ui/editors/ExtensionEditorForm.h"
 #include "ui/editors/FontEditorForm.h"
@@ -575,7 +576,9 @@ void MainWindow::buildMenus() {
     // --- Run menu ---
     QMenu* runMenu = m_menuBar->addMenu(tr("R&un"));
     m_actRun = runMenu->addAction(tr("&Run normally"), QKeySequence(Qt::Key_F5), this, [this]() { onRunGame(false); });
+    m_actRun->setShortcutContext(Qt::ApplicationShortcut);
     m_actDebug = runMenu->addAction(tr("Run in &Debug mode"), QKeySequence(Qt::Key_F6), this, [this]() { onRunGame(true); });
+    m_actDebug->setShortcutContext(Qt::ApplicationShortcut);
     m_actStop = runMenu->addAction(tr("&Stop"), this, &MainWindow::onStopGame);
     m_actClean = runMenu->addAction(tr("&Clean build"), QKeySequence(Qt::Key_F7), this, &MainWindow::onCleanBuild);
     runMenu->addSeparator();
@@ -743,6 +746,15 @@ void MainWindow::applySettings(const AppSettings& settings) {
     m_resourceTree->setSearchPanelVisible(m_settings.showFilterTreeOptions);
     m_resourceTree->setLogoVisible(!m_settings.hideYoYoLogo);
     m_compileForm->setUserVisible(m_profile.hasCompileDock && m_settings.showCompileFormOnStartup);
+    if (m_workspace) {
+        for (ResourceEditorWindow* ed : m_workspace->openEditors()) {
+            if (auto* sc = qobject_cast<ScriptEditorForm*>(ed)) {
+                sc->applySkinAndSettings(m_settings);
+            } else if (auto* ca = qobject_cast<CodeActionEditorForm*>(ed)) {
+                ca->applySkinAndSettings(m_settings);
+            }
+        }
+    }
     refreshRecentProjectsMenu();
 }
 
@@ -1019,43 +1031,75 @@ void MainWindow::createProjectBackup(const QString& sourceProjectPath, const QSt
     }
 }
 
-QString MainWindow::prepareProjectForBuild(bool createBackup) {
+bool MainWindow::prepareProjectForBuild(bool createBackup) {
     syncAllTreesToProject();
 
-    QString buildProjectPath = m_project.filePath;
-    if (!buildProjectPath.isEmpty()) {
-        if (m_project.dirty) {
-            if (!saveProjectToPath(buildProjectPath)) {
-                return {};
+    if (!m_project.filePath.isEmpty() && m_project.dirty) {
+        if (!saveProjectToPath(m_project.filePath)) {
+            return false;
+        }
+    }
+
+    if (createBackup && m_settings.enableBackupOnCompile && !m_project.filePath.isEmpty()) {
+        createProjectBackup(m_project.filePath, QStringLiteral("compile"));
+    }
+    return true;
+}
+
+std::shared_ptr<Project> MainWindow::buildProjectSnapshotForCompile() {
+    syncAllTreesToProject();
+    // Qt implicit sharing makes copying m_project ~1 ms (zero deep copy of images/audio).
+    auto snapshot = std::make_shared<Project>(m_project);
+
+    if (m_workspace) {
+        QList<ResourceEditorWindow*> editors = m_workspace->openEditors();
+        std::stable_sort(editors.begin(), editors.end(),
+                         [](const ResourceEditorWindow* a, const ResourceEditorWindow* b) {
+                             return a->liveOverlayPriority() < b->liveOverlayPriority();
+                         });
+        for (ResourceEditorWindow* ed : editors) {
+            if (ed) {
+                ed->applyLiveEditsTo(*snapshot);
             }
         }
-    } else {
-        // Stage an unsaved project into tempDirectory so F5 / F6 works even before first Save
-        const QString baseTemp = m_settings.tempDirectory.isEmpty()
-                                     ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-                                     : m_settings.tempDirectory;
-        const QString safeName = ToolchainRunner::sanitizeGameName(m_project.projectName);
-        const QString stageDir = QDir(baseTemp).filePath(QStringLiteral("gm_qt_stage_%1").arg(safeName));
-        QDir(stageDir).removeRecursively();
-        QDir().mkpath(stageDir);
+    }
+    return snapshot;
+}
 
-        buildProjectPath = QDir(stageDir).filePath(m_project.defaultFileName());
-        ProjectIoOptions opts;
-        opts.gmkLegacyEncoding = m_settings.gmkLegacyEncoding;
-        opts.targetDialect = m_project.dialect;
-        const ProjectIoResult res = ProjectIO::saveProject(buildProjectPath, m_project, opts);
-        if (!res.ok) {
-            VclMessageBox::critical(this, tr("Build Failed"),
-                                    tr("Failed to stage temporary project for build:\n%1").arg(res.errorMessage));
-            m_compileForm->appendCompileLine(tr("ERROR: %1").arg(res.errorMessage));
-            return {};
+void MainWindow::openCodeEditorWindow(const CodeEditorLaunchRequest& req) {
+    if (m_workspace->focusEditor(req.resourceKey)) {
+        return;
+    }
+
+    auto commitFn = [this, req](const QString& code, const QString& whoName) {
+        if (req.parentEditor) {
+            if (req.onParentCommit) {
+                req.onParentCommit(code, whoName);
+            }
+        } else if (req.onLiveOverlay) {
+            // Parent resource editor was already closed; apply directly to m_project
+            req.onLiveOverlay(m_project, code, whoName);
+            if (req.ownerTrackedName && !req.ownerTrackedName->isEmpty()) {
+                m_project.dirtyState.markResourceDirty(req.ownerCategory, *req.ownerTrackedName);
+            } else {
+                m_project.dirtyState.markFullSave();
+            }
+            markProjectDirty();
         }
-    }
+    };
 
-    if (createBackup && m_settings.enableBackupOnCompile) {
-        createProjectBackup(buildProjectPath, QStringLiteral("compile"));
-    }
-    return buildProjectPath;
+    auto* ed = new CodeActionEditorForm(
+        req.resourceKey,
+        req.title,
+        req.initialCode,
+        req.initialWhoName,
+        req.showAppliesTo,
+        &m_project,
+        m_settings,
+        std::move(commitFn),
+        req.onLiveOverlay);
+    ed->setOwnerInfo(req.ownerCategory, req.ownerTrackedName);
+    m_workspace->openEditor(ed, SkinManager::instance().resourceTreeIcon(11));
 }
 
 void MainWindow::cleanupIdeTempDirectories() {
@@ -1089,19 +1133,19 @@ void MainWindow::onRunGame(bool debugMode) {
     m_compileForm->clearCompileOutput();
     m_compileForm->appendCompileLine(debugMode ? tr("Starting debug build...") : tr("Starting build..."));
 
-    const QString projPath = prepareProjectForBuild(true);
-    if (projPath.isEmpty()) {
+    if (!prepareProjectForBuild(true)) {
         return;
     }
 
     BuildRequest req;
     req.dialect = m_project.dialect;
     req.mode = debugMode ? BuildMode::Debug : BuildMode::Run;
-    req.projectPath = projPath;
+    req.projectPath = m_project.filePath;
     req.projectName = m_project.projectName;
     req.targetName = m_targetCombo ? m_targetCombo->currentText() : QStringLiteral("Windows");
     req.configName = m_project.activeConfigName.isEmpty() ? QStringLiteral("Default") : m_project.activeConfigName;
     req.settings = m_settings;
+    req.projectSnapshot = buildProjectSnapshotForCompile();
 
     if (m_project.dialect == ProjectDialect::GMS14) {
         const GmsConfig* activeCfg = nullptr;
@@ -1220,21 +1264,21 @@ void MainWindow::onCreateExecutable() {
     m_compileForm->clearCompileOutput();
     m_compileForm->appendCompileLine(tr("Creating application -> %1").arg(QDir::toNativeSeparators(outPath)));
 
-    const QString projPath = prepareProjectForBuild(true);
-    if (projPath.isEmpty()) {
+    if (!prepareProjectForBuild(true)) {
         return;
     }
 
     BuildRequest req;
     req.dialect = m_project.dialect;
     req.mode = BuildMode::CreateExecutable;
-    req.projectPath = projPath;
+    req.projectPath = m_project.filePath;
     req.projectName = m_project.projectName;
     req.targetName = targetName;
     req.configName = cfgName;
     req.outputTargetPath = outPath;
     req.versionString = versionStr;
     req.settings = m_settings;
+    req.projectSnapshot = buildProjectSnapshotForCompile();
 
     if (m_project.dialect == ProjectDialect::GMS14) {
         const GmsConfig* activeCfg = nullptr;
@@ -1380,15 +1424,20 @@ void MainWindow::onSaveProjectAs() {
     }
 }
 
-void MainWindow::onCreateResource(ResourceCategory cat, QTreeWidgetItem* parentGroup) {
+QString MainWindow::createResourceAndOpen(ResourceCategory cat, QTreeWidgetItem* parentGroup) {
     const QString name = m_project.createResource(cat);
     if (name.isEmpty()) {
-        return;
+        return {};
     }
     m_resourceTree->addResourceItem(cat, name, parentGroup);
     m_project.trees.insert(cat, m_resourceTree->exportCategoryTree(cat));
     markProjectDirty();
     onOpenResource(cat, name);
+    return name;
+}
+
+void MainWindow::onCreateResource(ResourceCategory cat, QTreeWidgetItem* parentGroup) {
+    createResourceAndOpen(cat, parentGroup);
 }
 
 void MainWindow::onDuplicateResource(ResourceCategory cat, const QString& sourceName, QTreeWidgetItem* parentGroup) {
@@ -1432,10 +1481,14 @@ void MainWindow::onDeleteTreeItem(QTreeWidgetItem* item) {
     }
 
     // Recursively delete any resource leaves (including expandable Extensions with child files)
+    QStringList deletedNames;
     std::function<void(QTreeWidgetItem*)> deleteRec = [&](QTreeWidgetItem* node) {
         const int kind = node->data(0, Qt::UserRole + 1).toInt();
         if (kind == 3) { // NodeResource
-            m_project.deleteResource(cat, node->text(0));
+            const QString resName = node->text(0);
+            if (m_project.deleteResource(cat, resName)) {
+                deletedNames.append(resName);
+            }
             return;
         }
         for (int i = 0; i < node->childCount(); ++i) {
@@ -1446,6 +1499,14 @@ void MainWindow::onDeleteTreeItem(QTreeWidgetItem* item) {
 
     delete item;
     m_project.trees.insert(cat, m_resourceTree->exportCategoryTree(cat));
+    if (m_workspace) {
+        for (const QString& delName : deletedNames) {
+            m_workspace->notifyResourceDeleted(cat, delName);
+        }
+    }
+    if (cat == ResourceCategory::Sprites && !deletedNames.isEmpty()) {
+        m_resourceTree->bindProject(&m_project, true);
+    }
     markProjectDirty();
 }
 
@@ -1468,6 +1529,9 @@ void MainWindow::onRenameResourceAttempted(ResourceCategory cat,
     }
     item->setData(0, Qt::UserRole + 4, newName);
     m_project.trees.insert(cat, m_resourceTree->exportCategoryTree(cat));
+    if (m_workspace) {
+        m_workspace->notifyResourceRenamed(cat, oldName, newName);
+    }
     markProjectDirty();
 }
 
@@ -2322,13 +2386,18 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new ScriptEditorForm(key, *sc, &m_project, m_settings);
             connect(ed, &ScriptEditorForm::scriptCommitted, this,
                     [this](const QString& oldName, const ScriptResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Scripts, oldName, updated.name);
                         }
                         if (auto* dst = m_project.scripts.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Scripts, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Scripts, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Scripts, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Scripts, updated.name);
                         markProjectDirty();
@@ -2343,13 +2412,18 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new ShaderEditorForm(key, *sh, &m_project, m_settings);
             connect(ed, &ShaderEditorForm::shaderCommitted, this,
                     [this](const QString& oldName, const ShaderResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Shaders, oldName, updated.name);
                         }
                         if (auto* dst = m_project.shaders.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Shaders, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Shaders, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Shaders, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Shaders, updated.name);
                         markProjectDirty();
@@ -2364,20 +2438,31 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new ObjectEditorForm(key, *obj, &m_project, m_settings);
             connect(ed, &ObjectEditorForm::objectCommitted, this,
                     [this](const QString& oldName, const ObjectResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Objects, oldName, updated.name);
                         }
                         if (auto* dst = m_project.objects.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Objects, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Objects, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Objects, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Objects, updated.name);
                         markProjectDirty();
                     });
             connect(ed, &ObjectEditorForm::openResourceRequested, this, &MainWindow::onOpenResource);
-            connect(ed, &ObjectEditorForm::createSpriteForObjectRequested, this, [this](const QString&) {
-                onCreateResource(ResourceCategory::Sprites, m_resourceTree->categoryRoot(ResourceCategory::Sprites));
+            connect(ed, &ObjectEditorForm::openCodeEditorRequested, this, &MainWindow::openCodeEditorWindow);
+            QPointer<ObjectEditorForm> edPtr(ed);
+            connect(ed, &ObjectEditorForm::createSpriteForObjectRequested, this, [this, edPtr](const QString&) {
+                const QString created = createResourceAndOpen(
+                    ResourceCategory::Sprites, m_resourceTree->categoryRoot(ResourceCategory::Sprites));
+                if (!created.isEmpty() && edPtr) {
+                    edPtr->assignSpriteName(created);
+                }
             });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(5));
             return;
@@ -2389,13 +2474,18 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new SpriteEditorForm(key, *sp, &m_project, m_settings);
             connect(ed, &SpriteEditorForm::spriteCommitted, this,
                     [this](const QString& oldName, const SpriteResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Sprites, oldName, updated.name);
                         }
                         if (auto* dst = m_project.sprites.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Sprites, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Sprites, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Sprites, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Sprites, updated.name);
                         markProjectDirty();
@@ -2410,13 +2500,18 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new SoundEditorForm(key, *snd, &m_project, m_settings);
             connect(ed, &SoundEditorForm::soundCommitted, this,
                     [this](const QString& oldName, const SoundResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Sounds, oldName, updated.name);
                         }
                         if (auto* dst = m_project.sounds.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Sounds, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Sounds, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Sounds, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Sounds, updated.name);
                         markProjectDirty();
@@ -2432,13 +2527,18 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new BackgroundEditorForm(key, *bg, &m_project, m_settings);
             connect(ed, &BackgroundEditorForm::backgroundCommitted, this,
                     [this](const QString& oldName, const BackgroundResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Backgrounds, oldName, updated.name);
                         }
                         if (auto* dst = m_project.backgrounds.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Backgrounds, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Backgrounds, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Backgrounds, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Backgrounds, updated.name);
                         markProjectDirty();
@@ -2453,13 +2553,18 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new PathEditorForm(key, *pt, &m_project, m_settings);
             connect(ed, &PathEditorForm::pathCommitted, this,
                     [this](const QString& oldName, const PathResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Paths, oldName, updated.name);
                         }
                         if (auto* dst = m_project.paths.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Paths, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Paths, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Paths, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Paths, updated.name);
                         markProjectDirty();
@@ -2474,13 +2579,18 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new FontEditorForm(key, *fn, &m_project, m_settings);
             connect(ed, &FontEditorForm::fontCommitted, this,
                     [this](const QString& oldName, const FontResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Fonts, oldName, updated.name);
                         }
                         if (auto* dst = m_project.fonts.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Fonts, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Fonts, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Fonts, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Fonts, updated.name);
                         markProjectDirty();
@@ -2495,17 +2605,23 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new TimelineEditorForm(key, *tl, &m_project, m_settings);
             connect(ed, &TimelineEditorForm::timelineCommitted, this,
                     [this](const QString& oldName, const TimelineResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Timelines, oldName, updated.name);
                         }
                         if (auto* dst = m_project.timelines.findByName(updated.name)) {
                             *dst = updated;
                         }
                         m_project.dirtyState.markResourceDirty(ResourceCategory::Timelines, updated.name);
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Timelines, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Timelines, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Timelines, updated.name);
                         markProjectDirty();
                     });
+            connect(ed, &TimelineEditorForm::openCodeEditorRequested, this, &MainWindow::openCodeEditorWindow);
             m_workspace->openEditor(ed, skin.resourceTreeIcon(19));
             return;
         }
@@ -2516,7 +2632,8 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             auto* ed = new RoomEditorForm(key, *rm, &m_project, m_settings);
             connect(ed, &RoomEditorForm::roomCommitted, this,
                     [this](const QString& oldName, const RoomResource& updated) {
-                        if (oldName != updated.name) {
+                        const bool renamed = (oldName != updated.name);
+                        if (renamed) {
                             m_project.renameResource(ResourceCategory::Rooms, oldName, updated.name);
                         }
                         if (auto* dst = m_project.rooms.findByName(updated.name)) {
@@ -2529,11 +2646,16 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         for (const auto& tile : updated.tiles) {
                             if (tile.id > m_project.lastTileId) m_project.lastTileId = tile.id;
                         }
+                        if (m_workspace) {
+                            if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Rooms, oldName, updated.name);
+                            m_workspace->notifyResourceUpdated(ResourceCategory::Rooms, updated.name);
+                        }
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Rooms, updated.name);
                         markProjectDirty();
                     });
             connect(ed, &RoomEditorForm::openResourceRequested, this, &MainWindow::onOpenResource);
+            connect(ed, &RoomEditorForm::openCodeEditorRequested, this, &MainWindow::openCodeEditorWindow);
             m_workspace->openEditor(ed, skin.resourceTreeIcon(8));
             return;
         }
@@ -2545,17 +2667,22 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                 auto* ed = new ExtensionEditorForm(key, m_project.gmsExtensions[i], &m_project);
                 connect(ed, &ExtensionEditorForm::extensionCommitted, this,
                         [this](const QString& oldName, const ExtensionResource& updated) {
+                            const bool renamed = (oldName != updated.name);
                             for (auto& dst : m_project.gmsExtensions) {
                                 if (dst.name == oldName) {
                                     dst = updated;
                                     break;
                                 }
                             }
-                            if (oldName != updated.name) {
+                            if (renamed) {
                                 m_project.trees[ResourceCategory::Extensions].renameResource(oldName, updated.name);
                                 m_project.dirtyState.markResourceRenamed(ResourceCategory::Extensions, oldName, updated.name);
                             } else {
                                 m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, updated.name);
+                            }
+                            if (m_workspace) {
+                                if (renamed) m_workspace->notifyResourceRenamed(ResourceCategory::Extensions, oldName, updated.name);
+                                m_workspace->notifyResourceUpdated(ResourceCategory::Extensions, updated.name);
                             }
                             m_resourceTree->bindProject(&m_project, true);
                             m_resourceTree->selectResource(ResourceCategory::Extensions, updated.name);

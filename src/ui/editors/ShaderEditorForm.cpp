@@ -229,6 +229,24 @@ bool ShaderEditorForm::validateAndCommit() {
     return true;
 }
 
+void ShaderEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Shaders, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.shaders.findByName(targetName)) {
+        ShaderResource live = m_working;
+        live.name = targetName;
+        live.type = m_typeCombo->currentData().toString();
+        live.vertexCode = m_vertexEditor->toPlainText();
+        live.fragmentCode = m_fragmentEditor->toPlainText();
+        *dst = std::move(live);
+    }
+}
+
 void ShaderEditorForm::onLoadFromFile() {
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Load Shader Source"), QString(),
@@ -267,6 +285,29 @@ void ShaderEditorForm::onToggleFindPanel() {
 void ShaderEditorForm::onUpdateCursorStatus() {
     const QTextCursor tc = currentEditor()->textCursor();
     m_posLabel->setText(tr("Line: %1   Col: %2").arg(tc.blockNumber() + 1).arg(tc.positionInBlock() + 1));
+}
+
+void ShaderEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                const QString& oldName,
+                                                const QString& newName) {
+    if (cat == ResourceCategory::Shaders && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Shader Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Shaders)).arg(newName));
+    }
+}
+
+bool ShaderEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    return (cat == ResourceCategory::Shaders && name == m_originalName);
 }
 
 } // namespace gmide

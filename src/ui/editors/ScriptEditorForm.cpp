@@ -190,6 +190,22 @@ bool ScriptEditorForm::validateAndCommit() {
     return true;
 }
 
+void ScriptEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Scripts, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.scripts.findByName(targetName)) {
+        ScriptResource live = m_working;
+        live.name = targetName;
+        live.code = m_editor->toPlainText();
+        *dst = std::move(live);
+    }
+}
+
 void ScriptEditorForm::onLoadFromFile() {
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Load Script"), QString(),
@@ -266,6 +282,29 @@ void ScriptEditorForm::onCalltipChanged(const QString& signature, int activeArg)
         }
     }
     m_calltipLabel->setText(QStringLiteral("%1(%2)").arg(fnName, formatted.join(QStringLiteral(", "))));
+}
+
+void ScriptEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                const QString& oldName,
+                                                const QString& newName) {
+    if (cat == ResourceCategory::Scripts && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Script Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Scripts)).arg(newName));
+    }
+}
+
+bool ScriptEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    return (cat == ResourceCategory::Scripts && name == m_originalName);
 }
 
 } // namespace gmide

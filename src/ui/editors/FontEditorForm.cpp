@@ -545,4 +545,48 @@ bool FontEditorForm::validateAndCommit() {
     return true;
 }
 
+void FontEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Fonts, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.fonts.findByName(targetName)) {
+        FontResource live = m_working;
+        live.name = targetName;
+        if (live.ranges.isEmpty()) {
+            live.ranges.append({32, 127});
+        }
+        if (isDirty()) {
+            live.atlasDirty = true;
+        }
+        *dst = std::move(live);
+    }
+}
+
+void FontEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                              const QString& oldName,
+                                              const QString& newName) {
+    if (cat == ResourceCategory::Fonts && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Font Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Fonts)).arg(newName));
+    }
+}
+
+bool FontEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    return (cat == ResourceCategory::Fonts && name == m_originalName);
+}
+
 } // namespace gmide

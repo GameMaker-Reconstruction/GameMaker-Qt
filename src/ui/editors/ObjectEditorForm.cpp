@@ -2,6 +2,7 @@
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
 #include "ui/editors/ActionParamsDialog.h"
+#include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/DnDActionWidgets.h"
 #include "ui/editors/EventSelectorDialog.h"
 #include "ui/editors/ObjectPhysicsShapeDialog.h"
@@ -23,6 +24,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSplitter>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -30,6 +32,61 @@
 namespace gmide {
 
 namespace {
+
+constexpr int kEventRoleType = Qt::UserRole + 20;
+constexpr int kEventRoleObjName = Qt::UserRole + 21;
+
+// Owner-draw delegate matching GMS 1.4 / GM 8.1 TObjectForm Events list:
+//   - Standard events: [16x16 event icon] [Event name]
+//   - Collision events: [16x16 collision arrows] + 2px + [16x16 target object sprite thumbnail] + [Object name]
+class EventListDelegate : public QStyledItemDelegate {
+public:
+    explicit EventListDelegate(const Project* project, QObject* parent = nullptr)
+        : QStyledItemDelegate(parent), m_project(project) {}
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QSize sz = QStyledItemDelegate::sizeHint(option, index);
+        sz.setHeight(20);
+        return sz;
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+
+        painter->save();
+        const bool selected = (opt.state & QStyle::State_Selected);
+        if (selected) {
+            painter->fillRect(opt.rect, QColor(0, 120, 212));
+        }
+
+        const int iconY = opt.rect.y() + (opt.rect.height() - 16) / 2;
+        int x = opt.rect.x() + 2;
+        if (!opt.icon.isNull()) {
+            opt.icon.paint(painter, QRect(x, iconY, 16, 16), Qt::AlignCenter);
+        }
+        x += 18;
+
+        if (index.data(kEventRoleType).toInt() == 4) {
+            const QString targetObj = index.data(kEventRoleObjName).toString();
+            const QPixmap thumb = objectSpriteThumbnail16(m_project, targetObj);
+            if (!thumb.isNull()) {
+                painter->drawPixmap(x, iconY, 16, 16, thumb);
+                x += 18;
+            }
+        }
+
+        const int textLeft = x + 3;
+        const QRect textRect(textLeft, opt.rect.y(), qMax(0, opt.rect.right() - textLeft - 4), opt.rect.height());
+        painter->setFont(SkinManager::uiFont());
+        painter->setPen(selected ? QColor(255, 255, 255) : SkinManager::instance().colors().textPrimary);
+        painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, opt.text);
+        painter->restore();
+    }
+
+private:
+    const Project* m_project = nullptr;
+};
 
 // Exact 3px solid vertical divider matching Delphi TSplitter (Color=clBackground / #212121 in dark skin)
 class SubtleGroove : public QWidget {
@@ -90,6 +147,7 @@ ObjectEditorForm::ObjectEditorForm(const QString& resourceKey,
                                    QWidget* parent)
     : ResourceEditorWindow(resourceKey, parent),
       m_originalName(obj.name),
+      m_trackedName(std::make_shared<QString>(obj.name)),
       m_working(obj),
       m_project(project),
       m_settings(settings) {
@@ -348,6 +406,7 @@ ObjectEditorForm::ObjectEditorForm(const QString& resourceKey,
 
     m_eventList = new QListWidget(evCol);
     m_eventList->setIconSize(QSize(16, 16));
+    m_eventList->setItemDelegate(new EventListDelegate(m_project, m_eventList));
     m_eventList->setContextMenuPolicy(Qt::CustomContextMenu);
     evLay->addWidget(m_eventList, 1);
 
@@ -438,6 +497,12 @@ ObjectEditorForm::ObjectEditorForm(const QString& resourceKey,
     refreshEventList(m_working.events.isEmpty() ? -1 : 0);
 }
 
+void ObjectEditorForm::assignSpriteName(const QString& spriteName) {
+    m_working.spriteName = spriteName;
+    refreshSpritePreview();
+    setDirty(true);
+}
+
 void ObjectEditorForm::refreshSpritePreview() {
     const bool hasSprite = !m_working.spriteName.isEmpty();
     m_spriteNameEdit->setText(hasSprite ? m_working.spriteName : tr("<no sprite>"));
@@ -487,7 +552,9 @@ void ObjectEditorForm::refreshEventList(int selectRow) {
     m_eventList->blockSignals(true);
     m_eventList->clear();
     for (const auto& ev : m_working.events) {
-        new QListWidgetItem(eventDisplayIcon(ev), eventDisplayName(ev), m_eventList);
+        auto* it = new QListWidgetItem(eventDisplayIcon(ev), eventDisplayName(ev), m_eventList);
+        it->setData(kEventRoleType, ev.eventType);
+        it->setData(kEventRoleObjName, ev.eventObjName);
     }
     m_eventList->blockSignals(false);
 
@@ -693,9 +760,97 @@ void ObjectEditorForm::onEventsContextMenu(const QPoint& pos) {
     menu.exec(m_eventList->viewport()->mapToGlobal(pos));
 }
 
+void ObjectEditorForm::launchCodeActionEditor(int actionRow) {
+    if (m_currentEventIdx < 0 || m_currentEventIdx >= m_working.events.size()) return;
+    syncCurrentEventActionsFromWidget();
+    const auto& ev = m_working.events[m_currentEventIdx];
+    if (actionRow < 0 || actionRow >= ev.actions.size()) return;
+    const ActionData& act = ev.actions[actionRow];
+
+    const int evType = ev.eventType;
+    const int evNumb = ev.eventNumb;
+    const QString evObjName = ev.eventObjName;
+    const QString trigName = ev.triggerName;
+    const QString initCode = act.arguments.isEmpty() ? QString() : act.arguments.first().value;
+    const QString initWho = act.whoName;
+    const QString evLabel = eventDisplayName(ev);
+    const QString objDisplay = m_nameEdit->text().trimmed().isEmpty() ? m_originalName : m_nameEdit->text().trimmed();
+
+    QPointer<ObjectEditorForm> self(this);
+    std::shared_ptr<QString> trackedName = m_trackedName;
+
+    CodeEditorLaunchRequest req;
+    req.resourceKey = QStringLiteral("code:obj:%1:%2:%3:%4:%5:%6")
+                          .arg(*trackedName)
+                          .arg(evType)
+                          .arg(evNumb)
+                          .arg(evObjName, trigName)
+                          .arg(actionRow);
+    req.title = tr("Information: %1 in %2").arg(evLabel, objDisplay);
+    req.initialCode = initCode;
+    req.initialWhoName = initWho;
+    req.showAppliesTo = true;
+    req.ownerCategory = ResourceCategory::Objects;
+    req.ownerTrackedName = trackedName;
+    req.parentEditor = this;
+    req.onParentCommit = [self, evType, evNumb, evObjName, trigName, actionRow](const QString& code, const QString& whoName) {
+        if (self) {
+            self->applyCodeActionEdit(evType, evNumb, evObjName, trigName, actionRow, code, whoName);
+        }
+    };
+    req.onLiveOverlay = [self, trackedName, evType, evNumb, evObjName, trigName, actionRow](
+                            Project& snapshot, const QString& code, const QString& whoName) {
+        const QString targetName = self ? self->resolvedLiveName(snapshot) : *trackedName;
+        if (auto* obj = snapshot.objects.findByName(targetName)) {
+            for (auto& e : obj->events) {
+                if (e.eventType == evType && e.eventNumb == evNumb &&
+                    e.eventObjName == evObjName && e.triggerName == trigName) {
+                    if (actionRow >= 0 && actionRow < e.actions.size() &&
+                        e.actions[actionRow].libId == 1 && e.actions[actionRow].id == 603) {
+                        e.actions[actionRow].whoName = whoName;
+                        e.actions[actionRow].arguments = {{1, code}};
+                    }
+                    break;
+                }
+            }
+        }
+    };
+    emit openCodeEditorRequested(req);
+}
+
+void ObjectEditorForm::applyCodeActionEdit(int eventType,
+                                           int eventNumb,
+                                           const QString& eventObjName,
+                                           const QString& triggerName,
+                                           int actionRow,
+                                           const QString& code,
+                                           const QString& whoName) {
+    syncCurrentEventActionsFromWidget();
+    for (int i = 0; i < m_working.events.size(); ++i) {
+        auto& e = m_working.events[i];
+        if (e.eventType == eventType && e.eventNumb == eventNumb &&
+            e.eventObjName == eventObjName && e.triggerName == triggerName) {
+            if (actionRow >= 0 && actionRow < e.actions.size() &&
+                e.actions[actionRow].libId == 1 && e.actions[actionRow].id == 603) {
+                e.actions[actionRow].whoName = whoName;
+                e.actions[actionRow].arguments = {{1, code}};
+                if (i == m_currentEventIdx) {
+                    m_actionList->updateActionAt(actionRow, e.actions[actionRow]);
+                }
+                setDirty(true);
+            }
+            break;
+        }
+    }
+}
+
 void ObjectEditorForm::onEditAction(int actionRow) {
     if (actionRow < 0 || actionRow >= m_actionList->actions().size()) return;
     ActionData copy = m_actionList->actions().at(actionRow);
+    if (copy.libId == 1 && copy.id == 603) {
+        launchCodeActionEditor(actionRow);
+        return;
+    }
     if (ActionParamsDialog::editAction(copy, m_project, m_settings, this)) {
         m_actionList->updateActionAt(actionRow, copy);
     }
@@ -709,6 +864,12 @@ void ObjectEditorForm::onInsertPaletteAction(int libId, int actionId, int insert
     }
     const ProjectDialect dialect = m_project ? m_project->dialect : ProjectDialect::GMS14;
     ActionData act = createDefaultAction(dialect, libId, actionId);
+    if (libId == 1 && actionId == 603) {
+        const int clampedRow = qBound(0, insertRow, m_actionList->actions().size());
+        m_actionList->insertActionAt(clampedRow, act);
+        launchCodeActionEditor(clampedRow);
+        return;
+    }
     if (ActionParamsDialog::editAction(act, m_project, m_settings, this)) {
         m_actionList->insertActionAt(insertRow, act);
     }
@@ -756,7 +917,240 @@ bool ObjectEditorForm::validateAndCommit() {
 
     emit objectCommitted(m_originalName, m_working);
     m_originalName = newName;
+    if (m_trackedName) *m_trackedName = newName;
     return true;
+}
+
+QString ObjectEditorForm::resolvedLiveName(const Project& snapshot) const {
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && snapshot.objects.findByName(cand)) {
+        return cand;
+    }
+    return m_originalName;
+}
+
+void ObjectEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Objects, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.objects.findByName(targetName)) {
+        ObjectResource live = m_working;
+        if (m_currentEventIdx >= 0 && m_currentEventIdx < live.events.size()) {
+            live.events[m_currentEventIdx].actions = m_actionList->actions();
+        }
+        live.name = targetName;
+        live.visible = m_visibleCheck->isChecked();
+        live.solid = m_solidCheck->isChecked();
+        live.persistent = m_persistentCheck->isChecked();
+        live.depth = m_depthEdit->text().toInt();
+        if (m_hasPhysics) {
+            live.physicsObject = m_usesPhysicsCheck->isChecked();
+            live.physicsShape = m_physCircleRad->isChecked() ? 0 : (m_physBoxRad->isChecked() ? 1 : 2);
+            live.physicsDensity = m_physDensityEdit->text().toDouble();
+            live.physicsRestitution = m_physRestitutionEdit->text().toDouble();
+            live.physicsGroup = m_physGroupEdit->text().toInt();
+            live.physicsLinearDamping = m_physLinDampEdit->text().toDouble();
+            live.physicsAngularDamping = m_physAngDampEdit->text().toDouble();
+            live.physicsFriction = m_physFrictionEdit->text().toDouble();
+            live.physicsSensor = m_physSensorCheck->isChecked();
+            live.physicsAwake = m_physAwakeCheck->isChecked();
+            live.physicsKinematic = m_physKinematicCheck->isChecked();
+        }
+        *dst = std::move(live);
+    }
+}
+
+static int objectActionArgKindForCategory(ResourceCategory cat) {
+    switch (cat) {
+    case ResourceCategory::Sprites:     return 5;
+    case ResourceCategory::Sounds:      return 6;
+    case ResourceCategory::Backgrounds: return 7;
+    case ResourceCategory::Paths:       return 8;
+    case ResourceCategory::Scripts:     return 9;
+    case ResourceCategory::Objects:     return 10;
+    case ResourceCategory::Rooms:       return 11;
+    case ResourceCategory::Fonts:       return 12;
+    case ResourceCategory::Timelines:   return 14;
+    default:                            return -1;
+    }
+}
+
+void ObjectEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                const QString& oldName,
+                                                const QString& newName) {
+    if (cat == ResourceCategory::Objects && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (m_trackedName) *m_trackedName = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Object Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Objects)).arg(newName));
+        refreshChildrenList();
+        return;
+    }
+
+    syncCurrentEventActionsFromWidget();
+    bool eventsChanged = false;
+    bool actionsChanged = false;
+
+    if (cat == ResourceCategory::Sprites) {
+        if (m_working.spriteName == oldName) {
+            m_working.spriteName = newName;
+            refreshSpritePreview();
+        }
+        if (m_working.maskName == oldName) {
+            m_working.maskName = newName;
+            if (m_maskNameEdit) m_maskNameEdit->setText(newName);
+        }
+        if (m_eventList) m_eventList->viewport()->update();
+    } else if (cat == ResourceCategory::Objects) {
+        if (m_working.parentName == oldName) {
+            m_working.parentName = newName;
+            if (m_parentNameEdit) m_parentNameEdit->setText(newName);
+        }
+        for (auto& ev : m_working.events) {
+            if (ev.eventType == 4 && ev.eventObjName == oldName) {
+                ev.eventObjName = newName;
+                eventsChanged = true;
+            }
+            for (auto& act : ev.actions) {
+                if (act.whoName == oldName) {
+                    act.whoName = newName;
+                    actionsChanged = true;
+                }
+            }
+        }
+        refreshChildrenList();
+    } else if (cat == ResourceCategory::Triggers) {
+        for (auto& ev : m_working.events) {
+            if (ev.eventType == 11 && ev.triggerName == oldName) {
+                ev.triggerName = newName;
+                eventsChanged = true;
+            }
+        }
+    }
+
+    const int argKind = objectActionArgKindForCategory(cat);
+    if (argKind >= 0) {
+        for (auto& ev : m_working.events) {
+            for (auto& act : ev.actions) {
+                for (auto& arg : act.arguments) {
+                    if (arg.kind == argKind && arg.value == oldName) {
+                        arg.value = newName;
+                        actionsChanged = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (eventsChanged) {
+        const int prevIdx = m_currentEventIdx;
+        sortEventsCanonically();
+        m_currentEventIdx = -1;
+        refreshEventList(m_working.events.isEmpty() ? -1 : qBound(0, prevIdx, m_working.events.size() - 1));
+    } else if (actionsChanged && m_currentEventIdx >= 0 && m_currentEventIdx < m_working.events.size()) {
+        m_actionList->setActions(m_working.events[m_currentEventIdx].actions);
+    }
+}
+
+bool ObjectEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    if (cat == ResourceCategory::Objects && name == m_originalName) {
+        return true;
+    }
+
+    syncCurrentEventActionsFromWidget();
+    bool eventsChanged = false;
+    bool actionsChanged = false;
+
+    if (cat == ResourceCategory::Sprites) {
+        if (m_working.spriteName == name) {
+            m_working.spriteName.clear();
+            refreshSpritePreview();
+        }
+        if (m_working.maskName == name) {
+            m_working.maskName.clear();
+            if (m_maskNameEdit) m_maskNameEdit->setText(tr("<same as sprite>"));
+        }
+        if (m_eventList) m_eventList->viewport()->update();
+    } else if (cat == ResourceCategory::Objects) {
+        if (m_working.parentName == name) {
+            m_working.parentName.clear();
+            if (m_parentNameEdit) m_parentNameEdit->setText(tr("<no parent>"));
+        }
+        const int beforeEv = m_working.events.size();
+        m_working.events.erase(
+            std::remove_if(m_working.events.begin(), m_working.events.end(),
+                           [&](const ObjectEvent& ev) { return ev.eventType == 4 && ev.eventObjName == name; }),
+            m_working.events.end());
+        if (m_working.events.size() != beforeEv) {
+            eventsChanged = true;
+        }
+        for (auto& ev : m_working.events) {
+            for (auto& act : ev.actions) {
+                if (act.whoName == name) {
+                    act.whoName = QStringLiteral("self");
+                    actionsChanged = true;
+                }
+            }
+        }
+        refreshChildrenList();
+    } else if (cat == ResourceCategory::Triggers) {
+        const int beforeEv = m_working.events.size();
+        m_working.events.erase(
+            std::remove_if(m_working.events.begin(), m_working.events.end(),
+                           [&](const ObjectEvent& ev) { return ev.eventType == 11 && ev.triggerName == name; }),
+            m_working.events.end());
+        if (m_working.events.size() != beforeEv) {
+            eventsChanged = true;
+        }
+    }
+
+    const int argKind = objectActionArgKindForCategory(cat);
+    if (argKind >= 0) {
+        for (auto& ev : m_working.events) {
+            for (auto& act : ev.actions) {
+                for (auto& arg : act.arguments) {
+                    if (arg.kind == argKind && arg.value == name) {
+                        arg.value.clear();
+                        actionsChanged = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (eventsChanged) {
+        const int prevIdx = m_currentEventIdx;
+        m_currentEventIdx = -1;
+        refreshEventList(m_working.events.isEmpty() ? -1 : qBound(0, prevIdx, m_working.events.size() - 1));
+    } else if (actionsChanged && m_currentEventIdx >= 0 && m_currentEventIdx < m_working.events.size()) {
+        m_actionList->setActions(m_working.events[m_currentEventIdx].actions);
+    }
+    return false;
+}
+
+void ObjectEditorForm::onProjectResourceUpdated(ResourceCategory cat, const QString& name) {
+    if (cat == ResourceCategory::Sprites) {
+        if (name == m_working.spriteName) {
+            refreshSpritePreview();
+        }
+        if (m_eventList) m_eventList->viewport()->update();
+    } else if (cat == ResourceCategory::Objects) {
+        refreshChildrenList();
+        if (m_eventList) m_eventList->viewport()->update();
+    }
 }
 
 // Exact Delphi TObjectForm Panel3 (Anchors=[akLeft, akTop, akBottom]):

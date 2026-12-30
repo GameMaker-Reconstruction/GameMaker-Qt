@@ -336,4 +336,42 @@ bool BackgroundEditorForm::validateAndCommit() {
     return true;
 }
 
+void BackgroundEditorForm::applyLiveEditsTo(Project& snapshot) const {
+    QString targetName = m_originalName;
+    const QString cand = m_nameEdit->text().trimmed();
+    if (!cand.isEmpty() && cand != m_originalName && !snapshot.resourceNameExists(cand)) {
+        if (snapshot.renameResource(ResourceCategory::Backgrounds, m_originalName, cand)) {
+            targetName = cand;
+        }
+    }
+    if (auto* dst = snapshot.backgrounds.findByName(targetName)) {
+        BackgroundResource live = m_working;
+        live.name = targetName;
+        *dst = std::move(live);
+    }
+}
+
+void BackgroundEditorForm::onProjectResourceRenamed(ResourceCategory cat,
+                                                    const QString& oldName,
+                                                    const QString& newName) {
+    if (cat == ResourceCategory::Backgrounds && oldName == m_originalName) {
+        const bool matchesOrig = (m_nameEdit->text().trimmed() == m_originalName);
+        m_originalName = newName;
+        m_working.name = newName;
+        if (matchesOrig) {
+            const bool wasDirty = isDirty();
+            m_nameEdit->blockSignals(true);
+            m_nameEdit->setText(newName);
+            m_nameEdit->blockSignals(false);
+            setDirty(wasDirty);
+        }
+        setWindowTitle(tr("Background Properties: %1").arg(newName));
+        setResourceKey(QStringLiteral("res:%1:%2").arg(static_cast<int>(ResourceCategory::Backgrounds)).arg(newName));
+    }
+}
+
+bool BackgroundEditorForm::onProjectResourceDeleted(ResourceCategory cat, const QString& name) {
+    return (cat == ResourceCategory::Backgrounds && name == m_originalName);
+}
+
 } // namespace gmide

@@ -106,7 +106,7 @@ if (-not $NoRuntime) {
     }
 }
 
-# 3. Deploy minimal Qt6 runtime
+# 3. Deploy minimal Qt6 runtime (omit --no-svg since minimal qtbase-only installs lack qtsvg; Step 4 strips Qt6Svg if present)
 Write-Host "Running windeployqt..."
 & $WinDeployQt `
     --release `
@@ -114,7 +114,6 @@ Write-Host "Running windeployqt..."
     --no-opengl-sw `
     --no-system-d3d-compiler `
     --no-compiler-runtime `
-    --no-svg `
     (Join-Path $OutDir "GameMaker-Qt.exe") `
     (Join-Path $OutDir "gm-compiler.exe")
 if ($LASTEXITCODE -ne 0) {

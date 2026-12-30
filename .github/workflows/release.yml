@@ -103,12 +103,8 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: macOS (${{ matrix.arch }})
+    name: macOS (arm64 + x86_64)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, x86_64]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -128,25 +124,36 @@ jobs:
           archives: 'qtbase qttools'
           cache: true
 
-      - name: Build LTO release & package thinned .dmg (${{ matrix.arch }})
+      - name: Build & package macOS (arm64)
         run: |
           chmod +x scripts/package_macos.sh
-          ./scripts/package_macos.sh --arch "${{ matrix.arch }}" --qt-dir "$Qt6_DIR"
-
-      - name: Verify architecture & smoke-test packaged gm-compiler
-        run: |
-          APP="dist/macos-${{ matrix.arch }}/GameMaker-Qt.app"
+          ./scripts/package_macos.sh --arch arm64 --qt-dir "$Qt6_DIR"
+          APP="dist/macos-arm64/GameMaker-Qt.app"
           file "$APP/Contents/MacOS/GameMaker-Qt" "$APP/Contents/MacOS/gm-compiler"
-          lipo -archs "$APP/Contents/Frameworks/QtCore.framework/QtCore" | grep -qx "${{ matrix.arch }}"
-          if [[ "${{ matrix.arch }}" == "arm64" ]]; then
-            "$APP/Contents/MacOS/gm-compiler" --help
-          fi
+          lipo -archs "$APP/Contents/Frameworks/QtCore.framework/QtCore" | grep -qx "arm64"
+          "$APP/Contents/MacOS/gm-compiler" --help
+          rm -rf build-release-macos-arm64
 
-      - name: Upload macOS (${{ matrix.arch }}) artifact
+      - name: Upload macOS (arm64) artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GameMaker-Qt-macos-${{ matrix.arch }}
-          path: dist/GameMaker-Qt-macos-${{ matrix.arch }}.dmg
+          name: GameMaker-Qt-macos-arm64
+          path: dist/GameMaker-Qt-macos-arm64.dmg
+          if-no-files-found: error
+
+      - name: Build & package macOS (x86_64)
+        run: |
+          ./scripts/package_macos.sh --arch x86_64 --qt-dir "$Qt6_DIR"
+          APP="dist/macos-x86_64/GameMaker-Qt.app"
+          file "$APP/Contents/MacOS/GameMaker-Qt" "$APP/Contents/MacOS/gm-compiler"
+          lipo -archs "$APP/Contents/Frameworks/QtCore.framework/QtCore" | grep -qx "x86_64"
+          rm -rf build-release-macos-x86_64
+
+      - name: Upload macOS (x86_64) artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameMaker-Qt-macos-x86_64
+          path: dist/GameMaker-Qt-macos-x86_64.dmg
           if-no-files-found: error
 
   release:

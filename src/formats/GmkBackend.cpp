@@ -1306,6 +1306,7 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
 
     p.synchronizeTreesAndOrders();
     p.dirty = false;
+    p.dirtyState.clearAllClean();
     outProject = std::move(p);
     res.ok = true;
     return res;

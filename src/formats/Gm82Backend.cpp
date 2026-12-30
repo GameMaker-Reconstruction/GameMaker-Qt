@@ -1023,6 +1023,7 @@ ProjectIoResult Gm82Backend::load(const QString& path, Project& outProject, cons
 
     p.synchronizeTreesAndOrders();
     p.dirty = false;
+    p.dirtyState.clearAllClean();
     outProject = std::move(p);
     res.ok = true;
     return res;
@@ -1039,19 +1040,47 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
         return res;
     }
 
-    const int totalItems = qMax(1,
-        2 +
-        project.triggers.activeCount() +
-        project.sounds.activeCount() +
-        project.sprites.activeCount() +
-        project.backgrounds.activeCount() +
-        project.paths.activeCount() +
-        project.scripts.activeCount() +
-        project.fonts.activeCount() +
-        project.timelines.activeCount() +
-        project.objects.activeCount() +
-        project.rooms.activeCount() +
-        project.includedFiles.size());
+    const ProjectDirtyState& ds = project.dirtyState;
+    const bool incremental = options.incremental && !ds.fullSaveRequired;
+    const bool writeRoot = !incremental || ds.projectIndexDirty || ds.settingsDirty || !QFile::exists(path);
+    const bool writeSettings = !incremental || ds.settingsDirty || ds.gameInfoDirty;
+    const bool writeTriggersCat = !incremental || ds.triggersDirty || ds.hasCategoryChanges(ResourceCategory::Triggers);
+    const bool writeSoundsCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Sounds);
+    const bool writeSpritesCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Sprites);
+    const bool writeBackgroundsCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Backgrounds);
+    const bool writePathsCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Paths);
+    const bool writeScriptsCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Scripts);
+    const bool writeFontsCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Fonts);
+    const bool writeTimelinesCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Timelines);
+    const bool writeObjectsCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Objects);
+    const bool writeRoomsCat = !incremental || ds.hasCategoryChanges(ResourceCategory::Rooms);
+    const bool writeDatafilesCat = !incremental || ds.includedFilesDirty || ds.hasCategoryChanges(ResourceCategory::IncludedFiles);
+
+    auto shouldWriteRes = [&](ResourceCategory cat, const QString& name) {
+        return !incremental || ds.isResourceDirty(cat, name);
+    };
+    auto countDirtySlots = [&](ResourceCategory cat, const auto& slotList) {
+        if (!incremental) return slotList.activeCount();
+        int n = 0;
+        for (int i = 0; i < slotList.slotCount(); ++i) {
+            if (const auto* item = slotList.atSlot(i); item && ds.isResourceDirty(cat, item->name)) ++n;
+        }
+        return n;
+    };
+
+    int totalItems = (writeRoot ? 1 : 0) + (writeSettings ? 1 : 0);
+    if (writeTriggersCat) totalItems += (!incremental || ds.triggersDirty) ? project.triggers.activeCount() : countDirtySlots(ResourceCategory::Triggers, project.triggers);
+    if (writeSoundsCat) totalItems += countDirtySlots(ResourceCategory::Sounds, project.sounds);
+    if (writeSpritesCat) totalItems += countDirtySlots(ResourceCategory::Sprites, project.sprites);
+    if (writeBackgroundsCat) totalItems += countDirtySlots(ResourceCategory::Backgrounds, project.backgrounds);
+    if (writePathsCat) totalItems += countDirtySlots(ResourceCategory::Paths, project.paths);
+    if (writeScriptsCat) totalItems += countDirtySlots(ResourceCategory::Scripts, project.scripts);
+    if (writeFontsCat) totalItems += countDirtySlots(ResourceCategory::Fonts, project.fonts);
+    if (writeTimelinesCat) totalItems += countDirtySlots(ResourceCategory::Timelines, project.timelines);
+    if (writeObjectsCat) totalItems += countDirtySlots(ResourceCategory::Objects, project.objects);
+    if (writeRoomsCat) totalItems += countDirtySlots(ResourceCategory::Rooms, project.rooms);
+    if (writeDatafilesCat) totalItems += project.includedFiles.size();
+    totalItems = qMax(1, totalItems);
     int doneItems = 0;
     auto reportSave = [&](const QString& label) {
         if (!options.onProgress) return;
@@ -1061,8 +1090,8 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
     };
 
     // --- Root <Name>.gm82 ---
-    reportSave(fi.fileName());
-    {
+    if (writeRoot) {
+        reportSave(fi.fileName());
         const auto& gs = project.gm8Settings;
         QString out;
         out += QStringLiteral("gm82_version=5\r\n");
@@ -1093,8 +1122,8 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
     }
 
     // --- settings/ ---
-    reportSave(QStringLiteral("settings"));
-    {
+    if (writeSettings) {
+        reportSave(QStringLiteral("settings"));
         const QDir sdir(rootDir.filePath(QStringLiteral("settings")));
         const auto& gs = project.gm8Settings;
         QString s;
@@ -1171,31 +1200,41 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
     }
 
     // --- triggers/ ---
-    {
+    if (writeTriggersCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("triggers")));
         QStringList idx;
         for (int i = 0; i < project.triggers.slotCount(); ++i) {
             if (const auto* t = project.triggers.atSlot(i)) {
-                reportSave(QStringLiteral("triggers\\") + t->name);
                 idx.append(t->name);
-                QString txt = QStringLiteral("constant=%1\r\nkind=%2\r\n").arg(t->constantName).arg(t->momentKind);
-                writeTextFile(dir.filePath(t->name + QStringLiteral(".txt")), txt);
-                writeTextFile(dir.filePath(t->name + QStringLiteral(".gml")), t->condition + QStringLiteral("\r\n"));
+                if (!incremental || ds.triggersDirty || ds.isResourceDirty(ResourceCategory::Triggers, t->name)) {
+                    reportSave(QStringLiteral("triggers\\") + t->name);
+                    QString txt = QStringLiteral("constant=%1\r\nkind=%2\r\n").arg(t->constantName).arg(t->momentKind);
+                    writeTextFile(dir.filePath(t->name + QStringLiteral(".txt")), txt);
+                    writeTextFile(dir.filePath(t->name + QStringLiteral(".gml")), t->condition + QStringLiteral("\r\n"));
+                }
             } else {
                 idx.append(QString());
+            }
+        }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Triggers)) {
+                if (project.triggers.findByName(del)) continue;
+                QFile::remove(dir.filePath(del + QStringLiteral(".txt")));
+                QFile::remove(dir.filePath(del + QStringLiteral(".gml")));
             }
         }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
     }
 
     // --- sounds/ ---
-    {
+    if (writeSoundsCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("sounds")));
         QStringList idx;
         for (int i = 0; i < project.sounds.slotCount(); ++i) {
             if (const auto* s = project.sounds.atSlot(i)) {
-                reportSave(QStringLiteral("sounds\\") + s->name);
                 idx.append(s->name);
+                if (!shouldWriteRes(ResourceCategory::Sounds, s->name)) continue;
+                reportSave(QStringLiteral("sounds\\") + s->name);
                 QString txt;
                 txt += QStringLiteral("extension=%1\r\n").arg(s->extension);
                 txt += QStringLiteral("exists=%1\r\n").arg(s->data.isEmpty() ? 0 : 1);
@@ -1213,18 +1252,27 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 idx.append(QString());
             }
         }
+        if (incremental) {
+            static const char* kAudioExts[] = {".wav", ".ogg", ".mp3", ".mid", ".midi"};
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Sounds)) {
+                if (project.sounds.findByName(del)) continue;
+                QFile::remove(dir.filePath(del + QStringLiteral(".txt")));
+                for (const char* ae : kAudioExts) QFile::remove(dir.filePath(del + QLatin1String(ae)));
+            }
+        }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
         writeTreeYyd(dir.filePath(QStringLiteral("tree.yyd")), project.findCategoryTree(ResourceCategory::Sounds));
     }
 
     // --- sprites/ ---
-    {
+    if (writeSpritesCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("sprites")));
         QStringList idx;
         for (int i = 0; i < project.sprites.slotCount(); ++i) {
             if (const auto* s = project.sprites.atSlot(i)) {
-                reportSave(QStringLiteral("sprites\\") + s->name);
                 idx.append(s->name);
+                if (!shouldWriteRes(ResourceCategory::Sprites, s->name)) continue;
+                reportSave(QStringLiteral("sprites\\") + s->name);
                 const QDir sdir(dir.filePath(s->name));
                 QDir().mkpath(sdir.absolutePath());
                 QString txt;
@@ -1243,8 +1291,19 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 for (int fi = 0; fi < s->frames.size(); ++fi) {
                     s->frames[fi].save(sdir.filePath(QStringLiteral("%1.png").arg(fi)), "PNG");
                 }
+                for (int staleIdx = s->frames.size(); ; ++staleIdx) {
+                    const QString sp = sdir.filePath(QStringLiteral("%1.png").arg(staleIdx));
+                    if (!QFile::exists(sp)) break;
+                    QFile::remove(sp);
+                }
             } else {
                 idx.append(QString());
+            }
+        }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Sprites)) {
+                if (project.sprites.findByName(del)) continue;
+                QDir(dir.filePath(del)).removeRecursively();
             }
         }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
@@ -1252,13 +1311,14 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
     }
 
     // --- backgrounds/ ---
-    {
+    if (writeBackgroundsCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("backgrounds")));
         QStringList idx;
         for (int i = 0; i < project.backgrounds.slotCount(); ++i) {
             if (const auto* bg = project.backgrounds.atSlot(i)) {
-                reportSave(QStringLiteral("backgrounds\\") + bg->name);
                 idx.append(bg->name);
+                if (!shouldWriteRes(ResourceCategory::Backgrounds, bg->name)) continue;
+                reportSave(QStringLiteral("backgrounds\\") + bg->name);
                 QString txt;
                 txt += QStringLiteral("exists=%1\r\n").arg(bg->image.isNull() ? 0 : 1);
                 txt += QStringLiteral("tileset=%1\r\n").arg(bg->isTileset ? 1 : 0);
@@ -1277,18 +1337,26 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 idx.append(QString());
             }
         }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Backgrounds)) {
+                if (project.backgrounds.findByName(del)) continue;
+                QFile::remove(dir.filePath(del + QStringLiteral(".txt")));
+                QFile::remove(dir.filePath(del + QStringLiteral(".png")));
+            }
+        }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
         writeTreeYyd(dir.filePath(QStringLiteral("tree.yyd")), project.findCategoryTree(ResourceCategory::Backgrounds));
     }
 
     // --- paths/ ---
-    {
+    if (writePathsCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("paths")));
         QStringList idx;
         for (int i = 0; i < project.paths.slotCount(); ++i) {
             if (const auto* pt = project.paths.atSlot(i)) {
-                reportSave(QStringLiteral("paths\\") + pt->name);
                 idx.append(pt->name);
+                if (!shouldWriteRes(ResourceCategory::Paths, pt->name)) continue;
+                reportSave(QStringLiteral("paths\\") + pt->name);
                 const QDir pdir(dir.filePath(pt->name));
                 QString txt;
                 txt += QStringLiteral("connection=%1\r\n").arg(pt->kind);
@@ -1308,21 +1376,33 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 idx.append(QString());
             }
         }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Paths)) {
+                if (project.paths.findByName(del)) continue;
+                QDir(dir.filePath(del)).removeRecursively();
+            }
+        }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
         writeTreeYyd(dir.filePath(QStringLiteral("tree.yyd")), project.findCategoryTree(ResourceCategory::Paths));
     }
 
     // --- scripts/ ---
-    {
+    if (writeScriptsCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("scripts")));
         QStringList idx;
         for (int i = 0; i < project.scripts.slotCount(); ++i) {
             if (const auto* sc = project.scripts.atSlot(i)) {
-                reportSave(QStringLiteral("scripts\\") + sc->name);
                 idx.append(sc->name);
+                if (!shouldWriteRes(ResourceCategory::Scripts, sc->name)) continue;
+                reportSave(QStringLiteral("scripts\\") + sc->name);
                 writeTextFile(dir.filePath(sc->name + QStringLiteral(".gml")), sc->code);
             } else {
                 idx.append(QString());
+            }
+        }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Scripts)) {
+                if (!project.scripts.findByName(del)) QFile::remove(dir.filePath(del + QStringLiteral(".gml")));
             }
         }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
@@ -1330,13 +1410,14 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
     }
 
     // --- fonts/ ---
-    {
+    if (writeFontsCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("fonts")));
         QStringList idx;
         for (int i = 0; i < project.fonts.slotCount(); ++i) {
             if (const auto* f = project.fonts.atSlot(i)) {
-                reportSave(QStringLiteral("fonts\\") + f->name);
                 idx.append(f->name);
+                if (!shouldWriteRes(ResourceCategory::Fonts, f->name)) continue;
+                reportSave(QStringLiteral("fonts\\") + f->name);
                 const int rStart = f->ranges.isEmpty() ? 32 : f->ranges.first().start;
                 const int rEnd = f->ranges.isEmpty() ? 127 : f->ranges.first().end;
                 QString txt;
@@ -1353,18 +1434,24 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 idx.append(QString());
             }
         }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Fonts)) {
+                if (!project.fonts.findByName(del)) QFile::remove(dir.filePath(del + QStringLiteral(".txt")));
+            }
+        }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
         writeTreeYyd(dir.filePath(QStringLiteral("tree.yyd")), project.findCategoryTree(ResourceCategory::Fonts));
     }
 
     // --- timelines/ ---
-    {
+    if (writeTimelinesCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("timelines")));
         QStringList idx;
         for (int i = 0; i < project.timelines.slotCount(); ++i) {
             if (const auto* tl = project.timelines.atSlot(i)) {
-                reportSave(QStringLiteral("timelines\\") + tl->name);
                 idx.append(tl->name);
+                if (!shouldWriteRes(ResourceCategory::Timelines, tl->name)) continue;
+                reportSave(QStringLiteral("timelines\\") + tl->name);
                 QString gml;
                 for (const auto& m : tl->moments) {
                     gml += QStringLiteral("#define %1\r\n").arg(m.step);
@@ -1375,18 +1462,24 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 idx.append(QString());
             }
         }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Timelines)) {
+                if (!project.timelines.findByName(del)) QFile::remove(dir.filePath(del + QStringLiteral(".gml")));
+            }
+        }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
         writeTreeYyd(dir.filePath(QStringLiteral("tree.yyd")), project.findCategoryTree(ResourceCategory::Timelines));
     }
 
     // --- objects/ ---
-    {
+    if (writeObjectsCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("objects")));
         QStringList idx;
         for (int i = 0; i < project.objects.slotCount(); ++i) {
             if (const auto* obj = project.objects.atSlot(i)) {
-                reportSave(QStringLiteral("objects\\") + obj->name);
                 idx.append(obj->name);
+                if (!shouldWriteRes(ResourceCategory::Objects, obj->name)) continue;
+                reportSave(QStringLiteral("objects\\") + obj->name);
                 QString txt;
                 txt += QStringLiteral("sprite=%1\r\n").arg(obj->spriteName);
                 txt += QStringLiteral("visible=%1\r\n").arg(obj->visible ? 1 : 0);
@@ -1407,18 +1500,26 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 idx.append(QString());
             }
         }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Objects)) {
+                if (project.objects.findByName(del)) continue;
+                QFile::remove(dir.filePath(del + QStringLiteral(".txt")));
+                QFile::remove(dir.filePath(del + QStringLiteral(".gml")));
+            }
+        }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
         writeTreeYyd(dir.filePath(QStringLiteral("tree.yyd")), project.findCategoryTree(ResourceCategory::Objects));
     }
 
     // --- rooms/ ---
-    {
+    if (writeRoomsCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("rooms")));
         QStringList idx;
         for (int i = 0; i < project.rooms.slotCount(); ++i) {
             if (const auto* rm = project.rooms.atSlot(i)) {
-                reportSave(QStringLiteral("rooms\\") + rm->name);
                 idx.append(rm->name);
+                if (!shouldWriteRes(ResourceCategory::Rooms, rm->name)) continue;
+                reportSave(QStringLiteral("rooms\\") + rm->name);
                 const QDir rdir(dir.filePath(rm->name));
                 QString txt;
                 txt += QStringLiteral("caption=%1\r\n").arg(rm->caption);
@@ -1540,12 +1641,18 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
                 idx.append(QString());
             }
         }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::Rooms)) {
+                if (project.rooms.findByName(del)) continue;
+                QDir(dir.filePath(del)).removeRecursively();
+            }
+        }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);
         writeTreeYyd(dir.filePath(QStringLiteral("tree.yyd")), project.findCategoryTree(ResourceCategory::Rooms));
     }
 
     // --- datafiles/ ---
-    {
+    if (writeDatafilesCat) {
         const QDir dir(rootDir.filePath(QStringLiteral("datafiles")));
         QStringList idx;
         for (const auto& inc : project.includedFiles) {
@@ -1563,6 +1670,17 @@ ProjectIoResult Gm82Backend::save(const QString& path, const Project& project, c
             writeTextFile(dir.filePath(inc.name + QStringLiteral(".txt")), txt);
             if (!inc.data.isEmpty()) {
                 writeBinaryFile(dir.filePath(QStringLiteral("include/") + inc.name), inc.data);
+            }
+        }
+        if (incremental) {
+            for (const QString& del : ds.deletedResources.value(ResourceCategory::IncludedFiles)) {
+                bool stillActive = false;
+                for (const auto& inc : project.includedFiles) {
+                    if (inc.name == del || inc.filePath == del) { stillActive = true; break; }
+                }
+                if (stillActive) continue;
+                QFile::remove(dir.filePath(del + QStringLiteral(".txt")));
+                QFile::remove(dir.filePath(QStringLiteral("include/") + del));
             }
         }
         writeIndexYyd(dir.filePath(QStringLiteral("index.yyd")), idx);

@@ -220,6 +220,7 @@ void MainWindow::buildCentralWorkspace() {
                 if (dlg.exec() == QDialog::Accepted) {
                     ext->files[fileIdx] = dlg.resultFile();
                     ext->rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                     m_resourceTree->bindProject(&m_project, true);
                     markProjectDirty();
                 }
@@ -234,6 +235,7 @@ void MainWindow::buildCentralWorkspace() {
                 if (dlg.exec() == QDialog::Accepted) {
                     f.functions[funcIdx] = dlg.resultFunction();
                     ext->rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                     m_resourceTree->bindProject(&m_project, true);
                     markProjectDirty();
                 }
@@ -248,6 +250,7 @@ void MainWindow::buildCentralWorkspace() {
                 if (dlg.exec() == QDialog::Accepted) {
                     f.constants[constIdx] = dlg.resultConstant();
                     ext->rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                     m_resourceTree->bindProject(&m_project, true);
                     markProjectDirty();
                 }
@@ -273,6 +276,7 @@ void MainWindow::buildCentralWorkspace() {
                 if (dlg.exec() == QDialog::Accepted) {
                     ext->files.append(dlg.resultFile());
                     ext->rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                     m_resourceTree->bindProject(&m_project, true);
                     markProjectDirty();
                 }
@@ -290,6 +294,7 @@ void MainWindow::buildCentralWorkspace() {
                 if (dlg.exec() == QDialog::Accepted) {
                     ext->files.append(dlg.resultFile());
                     ext->rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                     m_resourceTree->bindProject(&m_project, true);
                     markProjectDirty();
                 }
@@ -321,6 +326,7 @@ void MainWindow::buildCentralWorkspace() {
                 if (dlg.exec() == QDialog::Accepted) {
                     ext->files[fileIdx].functions.append(dlg.resultFunction());
                     ext->rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                     m_resourceTree->bindProject(&m_project, true);
                     markProjectDirty();
                 }
@@ -335,6 +341,7 @@ void MainWindow::buildCentralWorkspace() {
                 if (dlg.exec() == QDialog::Accepted) {
                     ext->files[fileIdx].constants.append(dlg.resultConstant());
                     ext->rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                     m_resourceTree->bindProject(&m_project, true);
                     markProjectDirty();
                 }
@@ -351,6 +358,7 @@ void MainWindow::buildCentralWorkspace() {
                 }
                 ext->files.removeAt(fileIdx);
                 ext->rawXml.clear();
+                m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                 m_resourceTree->bindProject(&m_project, true);
                 markProjectDirty();
             });
@@ -367,6 +375,7 @@ void MainWindow::buildCentralWorkspace() {
                 }
                 f.functions.removeAt(funcIdx);
                 ext->rawXml.clear();
+                m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                 m_resourceTree->bindProject(&m_project, true);
                 markProjectDirty();
             });
@@ -383,6 +392,7 @@ void MainWindow::buildCentralWorkspace() {
                 }
                 f.constants.removeAt(constIdx);
                 ext->rawXml.clear();
+                m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, ext->name);
                 m_resourceTree->bindProject(&m_project, true);
                 markProjectDirty();
             });
@@ -897,6 +907,15 @@ bool MainWindow::saveProjectToPath(const QString& path) {
 
     syncAllTreesToProject();
 
+    const QString prevCanon = m_project.filePath.isEmpty() ? QString() : QFileInfo(m_project.filePath).canonicalFilePath();
+    const QFileInfo dstFi(path);
+    const QString nextCanon = dstFi.exists() ? dstFi.canonicalFilePath() : dstFi.absoluteFilePath();
+    const bool isSameFile = !prevCanon.isEmpty() && !nextCanon.isEmpty() &&
+                            (prevCanon.compare(nextCanon, Qt::CaseInsensitive) == 0);
+    const bool useIncremental = isSameFile &&
+                                (targetDialect == m_project.dialect) &&
+                                !m_project.dirtyState.fullSaveRequired;
+
     QWidget* hostParent = isVisible() ? this : nullptr;
     ProgressDialog progressDlg(ProgressDialog::formatTitle(path, targetDialect, true), hostParent);
     progressDlg.setProgress(0, QFileInfo(path).fileName(), true);
@@ -904,6 +923,7 @@ bool MainWindow::saveProjectToPath(const QString& path) {
     ProjectIoOptions opts;
     opts.gmkLegacyEncoding = m_settings.gmkLegacyEncoding;
     opts.targetDialect = targetDialect;
+    opts.incremental = useIncremental;
     opts.onProgress = [&progressDlg](int pct, const QString& label) {
         progressDlg.setProgress(pct, label);
     };
@@ -923,7 +943,23 @@ bool MainWindow::saveProjectToPath(const QString& path) {
     } else {
         m_project.projectName = QFileInfo(path).completeBaseName();
     }
+    if (targetDialect == ProjectDialect::GMS14) {
+        const QDir savedRoot = QFileInfo(m_project.filePath).dir();
+        for (auto& cfg : m_project.gmsConfigs) {
+            const QString cfgDir = savedRoot.filePath(QStringLiteral("Configs/%1").arg(cfg.name));
+            if (QDir(cfgDir).exists()) {
+                cfg.assetSourceDir = cfgDir;
+            }
+        }
+        for (auto& ext : m_project.gmsExtensions) {
+            const QString extDir = savedRoot.filePath(QStringLiteral("extensions/%1").arg(ext.name));
+            if (QDir(extDir).exists()) {
+                ext.payloadSourceDir = extDir;
+            }
+        }
+    }
     m_project.dirty = false;
+    m_project.dirtyState.clearAllClean();
     recordRecentProject(m_project.filePath);
 
     if (m_profile.dialect != targetDialect) {
@@ -1134,6 +1170,7 @@ void MainWindow::onCreateExecutable() {
                 parts[3] = QString::number(parts[3].toInt() + 1);
                 versionStr = parts.join(QLatin1Char('.'));
                 activeCfg->setOptionValue(QStringLiteral("option_windows_version"), versionStr);
+                m_project.dirtyState.dirtyConfigs.insert(activeCfg->name);
                 markProjectDirty();
             }
         }
@@ -1141,6 +1178,7 @@ void MainWindow::onCreateExecutable() {
         auto& gs = m_project.gm8Settings;
         if (m_settings.autoIncrementBuildNumber) {
             ++gs.versionBuild;
+            m_project.dirtyState.settingsDirty = true;
             markProjectDirty();
         }
         versionStr = QStringLiteral("%1.%2.%3.%4")
@@ -1373,6 +1411,7 @@ void MainWindow::onCreateGroup(ResourceCategory cat, QTreeWidgetItem* parentGrou
         return;
     }
     m_project.trees.insert(cat, m_resourceTree->exportCategoryTree(cat));
+    m_project.dirtyState.markCategoryTreeDirty(cat);
     markProjectDirty();
     m_resourceTree->beginInlineRename(grp);
 }
@@ -1435,6 +1474,7 @@ void MainWindow::onRenameResourceAttempted(ResourceCategory cat,
 
 void MainWindow::onTreeStructureChanged(ResourceCategory cat) {
     m_project.trees.insert(cat, m_resourceTree->exportCategoryTree(cat));
+    m_project.dirtyState.markCategoryTreeDirty(cat);
     markProjectDirty();
 }
 
@@ -1751,6 +1791,8 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
         inc.exists = true;
         inc.configCopyToMask.insert(m_project.activeConfigName, -1);
         m_project.includedFiles.append(std::move(inc));
+        m_project.dirtyState.includedFilesDirty = true;
+        m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::IncludedFiles);
         QTreeWidgetItem* dest = (targetCategory == ResourceCategory::IncludedFiles) ? grp : nullptr;
         m_resourceTree->addResourceItem(ResourceCategory::IncludedFiles, fi.fileName(), dest);
         m_project.trees.insert(ResourceCategory::IncludedFiles,
@@ -1795,6 +1837,7 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
                     else ef.kind = 4;
                     e.files.append(std::move(ef));
                     e.rawXml.clear();
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, e.name);
                     anyImported = true;
                     lastCat = ResourceCategory::Extensions;
                     lastResName = e.name;
@@ -1818,6 +1861,7 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
 
         // 3b. Native GMS 1.4 single-resource XML files (*.XXX.gmx)
         auto finishGmxImport = [&](ResourceCategory cat, const QString& createdName, const QString& typeLabel) {
+            m_project.dirtyState.markResourceDirty(cat, createdName);
             QTreeWidgetItem* dest = (targetCategory == cat) ? targetGroup : nullptr;
             m_resourceTree->addResourceItem(cat, createdName, dest);
             m_project.trees.insert(cat, m_resourceTree->exportCategoryTree(cat));
@@ -2233,6 +2277,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
             MacrosEditorDialog dlg(targetCfg->configMacros, m_project.dialect, this, targetCfg->name);
             if (dlg.exec() == QDialog::Accepted) {
                 targetCfg->configMacros = dlg.resultMacros();
+                m_project.dirtyState.dirtyConfigs.insert(targetCfg->name);
                 markProjectDirty();
             }
         }
@@ -2244,7 +2289,16 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                 IncludedFileEditorDialog dlg(m_project.includedFiles[i], m_project.dialect, m_project.activeConfigName, this);
                 if (dlg.exec() == QDialog::Accepted) {
                     const QString oldName = m_project.includedFiles[i].name;
+                    const QString oldRel = m_project.includedFiles[i].filePath.isEmpty() ? oldName : m_project.includedFiles[i].filePath;
                     m_project.includedFiles[i] = dlg.resultFile();
+                    const QString newRel = m_project.includedFiles[i].filePath.isEmpty()
+                                               ? m_project.includedFiles[i].name
+                                               : m_project.includedFiles[i].filePath;
+                    if (oldRel != newRel) {
+                        m_project.dirtyState.markResourceDeleted(ResourceCategory::IncludedFiles, oldRel);
+                    }
+                    m_project.dirtyState.includedFilesDirty = true;
+                    m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::IncludedFiles);
                     if (oldName != m_project.includedFiles[i].name) {
                         m_project.trees[ResourceCategory::IncludedFiles].renameResource(oldName, m_project.includedFiles[i].name);
                         m_resourceTree->bindProject(&m_project, true);
@@ -2275,6 +2329,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.scripts.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Scripts, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Scripts, updated.name);
                         markProjectDirty();
@@ -2295,6 +2350,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.shaders.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Shaders, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Shaders, updated.name);
                         markProjectDirty();
@@ -2315,6 +2371,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.objects.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Objects, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Objects, updated.name);
                         markProjectDirty();
@@ -2339,6 +2396,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.sprites.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Sprites, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Sprites, updated.name);
                         markProjectDirty();
@@ -2359,6 +2417,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.sounds.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Sounds, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Sounds, updated.name);
                         markProjectDirty();
@@ -2380,6 +2439,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.backgrounds.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Backgrounds, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Backgrounds, updated.name);
                         markProjectDirty();
@@ -2400,6 +2460,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.paths.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Paths, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Paths, updated.name);
                         markProjectDirty();
@@ -2420,6 +2481,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.fonts.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Fonts, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Fonts, updated.name);
                         markProjectDirty();
@@ -2440,6 +2502,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.timelines.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Timelines, updated.name);
                         m_resourceTree->bindProject(&m_project, true);
                         m_resourceTree->selectResource(ResourceCategory::Timelines, updated.name);
                         markProjectDirty();
@@ -2460,6 +2523,7 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         if (auto* dst = m_project.rooms.findByName(updated.name)) {
                             *dst = updated;
                         }
+                        m_project.dirtyState.markResourceDirty(ResourceCategory::Rooms, updated.name);
                         for (const auto& inst : updated.instances) {
                             if (inst.id > m_project.lastInstanceId) m_project.lastInstanceId = inst.id;
                         }
@@ -2490,6 +2554,9 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                             }
                             if (oldName != updated.name) {
                                 m_project.trees[ResourceCategory::Extensions].renameResource(oldName, updated.name);
+                                m_project.dirtyState.markResourceRenamed(ResourceCategory::Extensions, oldName, updated.name);
+                            } else {
+                                m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, updated.name);
                             }
                             m_resourceTree->bindProject(&m_project, true);
                             m_resourceTree->selectResource(ResourceCategory::Extensions, updated.name);
@@ -2509,9 +2576,22 @@ void MainWindow::onOpenSpecialNode(ResourceCategory cat) {
         if (dlg.exec() == QDialog::Accepted) {
             m_project.gameId = dlg.resultGameId();
             if (m_project.dialect == ProjectDialect::GMS14) {
+                QSet<QString> oldNames;
+                for (const auto& c : m_project.gmsConfigs) oldNames.insert(c.name);
                 m_project.gmsConfigs = dlg.resultGmsConfigs();
+                QSet<QString> newNames;
+                for (const auto& c : m_project.gmsConfigs) newNames.insert(c.name);
+                for (const QString& oldC : oldNames) {
+                    if (!newNames.contains(oldC)) {
+                        m_project.dirtyState.deletedConfigs.insert(oldC);
+                    }
+                }
+                m_project.dirtyState.configsDirty = true;
+                m_project.dirtyState.projectIndexDirty = true;
             } else {
                 m_project.gm8Settings = dlg.resultGm8Settings();
+                m_project.dirtyState.settingsDirty = true;
+                m_project.dirtyState.projectIndexDirty = true;
             }
             markProjectDirty();
         }
@@ -2522,6 +2602,7 @@ void MainWindow::onOpenSpecialNode(ResourceCategory cat) {
         Gm8ExtensionPackagesDialog dlg(m_project.gm8ExtensionPackages, this);
         if (dlg.exec() == QDialog::Accepted) {
             m_project.gm8ExtensionPackages = dlg.resultActivePackages();
+            m_project.dirtyState.settingsDirty = true;
             markProjectDirty();
         }
         return;
@@ -2536,6 +2617,8 @@ void MainWindow::onOpenSpecialNode(ResourceCategory cat) {
         auto* ed = new GameInfoEditorForm(key, m_project.gameInfo, m_project.dialect);
         connect(ed, &GameInfoEditorForm::gameInfoCommitted, this, [this](const GameInfoResource& updated) {
             m_project.gameInfo = updated;
+            m_project.dirtyState.gameInfoDirty = true;
+            m_project.dirtyState.settingsDirty = true;
             markProjectDirty();
         });
         m_workspace->openEditor(ed, SkinManager::instance().resourceTreeIcon(12));
@@ -2547,6 +2630,8 @@ void MainWindow::onEditTriggers(const QString& selectTrigger) {
     TriggerEditorDialog dlg(m_project, m_settings, selectTrigger, this);
     if (dlg.exec() == QDialog::Accepted) {
         m_project.triggers = dlg.resultTriggers();
+        m_project.dirtyState.triggersDirty = true;
+        m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::Triggers);
         m_project.trees.remove(ResourceCategory::Triggers);
         m_project.synchronizeTreesAndOrders();
         m_resourceTree->bindProject(&m_project, true);
@@ -2559,6 +2644,8 @@ void MainWindow::onEditMacros() {
     MacrosEditorDialog dlg(m_project.macros, m_project.dialect, this, scope);
     if (dlg.exec() == QDialog::Accepted) {
         m_project.macros = dlg.resultMacros();
+        m_project.dirtyState.settingsDirty = true;
+        m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::Macros);
         m_project.trees.remove(ResourceCategory::Macros);
         m_project.synchronizeTreesAndOrders();
         m_resourceTree->bindProject(&m_project, true);
@@ -2569,7 +2656,22 @@ void MainWindow::onEditMacros() {
 void MainWindow::onManageIncludedFiles() {
     IncludedFilesManagerDialog dlg(m_project.includedFiles, m_project.dialect, m_project.activeConfigName, this);
     if (dlg.exec() == QDialog::Accepted) {
+        QSet<QString> oldPaths;
+        for (const auto& f : m_project.includedFiles) {
+            oldPaths.insert(f.filePath.isEmpty() ? f.name : f.filePath);
+        }
         m_project.includedFiles = dlg.resultFiles();
+        QSet<QString> newPaths;
+        for (const auto& f : m_project.includedFiles) {
+            newPaths.insert(f.filePath.isEmpty() ? f.name : f.filePath);
+        }
+        for (const QString& oldP : oldPaths) {
+            if (!newPaths.contains(oldP)) {
+                m_project.dirtyState.markResourceDeleted(ResourceCategory::IncludedFiles, oldP);
+            }
+        }
+        m_project.dirtyState.includedFilesDirty = true;
+        m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::IncludedFiles);
         m_project.trees.remove(ResourceCategory::IncludedFiles);
         m_project.synchronizeTreesAndOrders();
         m_resourceTree->bindProject(&m_project, true);
@@ -2583,7 +2685,18 @@ void MainWindow::onManageConfigurations() {
     }
     ConfigManagerDialog dlg(m_project.gmsConfigs, m_project.activeConfigName, this);
     if (dlg.exec() == QDialog::Accepted) {
+        QSet<QString> oldNames;
+        for (const auto& c : m_project.gmsConfigs) oldNames.insert(c.name);
         m_project.gmsConfigs = dlg.resultConfigs();
+        QSet<QString> newNames;
+        for (const auto& c : m_project.gmsConfigs) newNames.insert(c.name);
+        for (const QString& oldC : oldNames) {
+            if (!newNames.contains(oldC)) {
+                m_project.dirtyState.deletedConfigs.insert(oldC);
+            }
+        }
+        m_project.dirtyState.configsDirty = true;
+        m_project.dirtyState.projectIndexDirty = true;
         m_project.activeConfigName = dlg.resultActiveConfigName();
         m_configCombo->blockSignals(true);
         m_configCombo->clear();

@@ -1605,6 +1605,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
 
     p.synchronizeTreesAndOrders();
     p.dirty = false;
+    p.dirtyState.clearAllClean();
     outProject = std::move(p);
     res.ok = true;
     return res;
@@ -1621,6 +1622,20 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
         return res;
     }
 
+    const ProjectDirtyState& ds = project.dirtyState;
+    const bool incremental = options.incremental && !ds.fullSaveRequired;
+
+    auto shouldWriteRes = [&](ResourceCategory cat, const QString& name) {
+        return !incremental || ds.isResourceDirty(cat, name);
+    };
+    auto shouldWriteConfig = [&](const QString& name) {
+        return !incremental || ds.configsDirty || ds.dirtyConfigs.contains(name);
+    };
+    const bool writeIncludedFiles = !incremental || ds.includedFilesDirty;
+    const bool writeHelpRtf = !incremental || ds.gameInfoDirty || !QFile::exists(rootDir.filePath(QStringLiteral("help.rtf")));
+    const bool writeRootXml = !incremental || ds.projectIndexDirty || ds.configsDirty ||
+                              ds.includedFilesDirty || !ds.deletedConfigs.isEmpty() || !QFile::exists(path);
+
     // --- Configs ---
     QVector<GmsConfig> configs = project.gmsConfigs;
     if (configs.isEmpty()) {
@@ -1629,24 +1644,39 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
         configs.append(def);
     }
 
-    int incPayloads = 0;
-    for (const auto& inc : project.includedFiles) {
-        if (inc.exists || !inc.data.isEmpty()) ++incPayloads;
+    // Count only items that will actually be written so the progress bar stays smooth and accurate
+    int totalItems = writeRootXml ? 1 : 0;
+    for (const auto& cfg : configs) {
+        if (shouldWriteConfig(cfg.name)) ++totalItems;
     }
-    const int totalItems = qMax(1,
-        configs.size() +
-        project.sprites.activeCount() +
-        project.sounds.activeCount() +
-        project.backgrounds.activeCount() +
-        project.paths.activeCount() +
-        project.scripts.activeCount() +
-        project.shaders.activeCount() +
-        project.fonts.activeCount() +
-        project.timelines.activeCount() +
-        project.objects.activeCount() +
-        project.rooms.activeCount() +
-        incPayloads +
-        project.gmsExtensions.size() + 1);
+    auto countDirtySlots = [&](ResourceCategory cat, const auto& slotList) {
+        if (!incremental) return slotList.activeCount();
+        int n = 0;
+        for (int i = 0; i < slotList.slotCount(); ++i) {
+            if (const auto* item = slotList.atSlot(i); item && ds.isResourceDirty(cat, item->name)) ++n;
+        }
+        return n;
+    };
+    totalItems += countDirtySlots(ResourceCategory::Sprites, project.sprites);
+    totalItems += countDirtySlots(ResourceCategory::Sounds, project.sounds);
+    totalItems += countDirtySlots(ResourceCategory::Backgrounds, project.backgrounds);
+    totalItems += countDirtySlots(ResourceCategory::Paths, project.paths);
+    totalItems += countDirtySlots(ResourceCategory::Scripts, project.scripts);
+    totalItems += countDirtySlots(ResourceCategory::Shaders, project.shaders);
+    totalItems += countDirtySlots(ResourceCategory::Fonts, project.fonts);
+    totalItems += countDirtySlots(ResourceCategory::Timelines, project.timelines);
+    totalItems += countDirtySlots(ResourceCategory::Objects, project.objects);
+    totalItems += countDirtySlots(ResourceCategory::Rooms, project.rooms);
+    if (writeIncludedFiles) {
+        for (const auto& inc : project.includedFiles) {
+            if (inc.exists || !inc.data.isEmpty()) ++totalItems;
+        }
+    }
+    for (const auto& ext : project.gmsExtensions) {
+        if (shouldWriteRes(ResourceCategory::Extensions, ext.name)) ++totalItems;
+    }
+    totalItems = qMax(1, totalItems);
+
     int doneItems = 0;
     auto reportItem = [&](const QString& label) {
         if (!options.onProgress) return;
@@ -1656,6 +1686,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     };
 
     for (const auto& cfg : configs) {
+        if (!shouldWriteConfig(cfg.name)) continue;
         reportItem(QStringLiteral("Configs\\") + cfg.name);
         const QString cfgXml = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("Config"));
@@ -1683,13 +1714,22 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     }
 
     // --- Sprites ---
+    bool spriteImagesDirCreated = false;
     for (int i = 0; i < project.sprites.slotCount(); ++i) {
         const auto* s = project.sprites.atSlot(i);
-        if (!s) continue;
+        if (!s || !shouldWriteRes(ResourceCategory::Sprites, s->name)) continue;
         reportItem(QStringLiteral("sprites\\") + s->name);
-        QDir().mkpath(rootDir.filePath(QStringLiteral("sprites/images")));
+        if (!spriteImagesDirCreated) {
+            QDir().mkpath(rootDir.filePath(QStringLiteral("sprites/images")));
+            spriteImagesDirCreated = true;
+        }
         for (int fi = 0; fi < s->frames.size(); ++fi) {
             s->frames[fi].save(rootDir.filePath(QStringLiteral("sprites/images/%1_%2.png").arg(s->name).arg(fi)), "PNG");
+        }
+        for (int staleIdx = s->frames.size(); ; ++staleIdx) {
+            const QString stalePath = rootDir.filePath(QStringLiteral("sprites/images/%1_%2.png").arg(s->name).arg(staleIdx));
+            if (!QFile::exists(stalePath)) break;
+            QFile::remove(stalePath);
         }
         const QString doc = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("sprite"));
@@ -1731,9 +1771,20 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     // --- Sounds ---
     for (int i = 0; i < project.sounds.slotCount(); ++i) {
         const auto* s = project.sounds.atSlot(i);
-        if (!s) continue;
+        if (!s || !shouldWriteRes(ResourceCategory::Sounds, s->name)) continue;
         reportItem(QStringLiteral("sound\\") + s->name);
-        const QString audioFile = s->name + (s->extension.isEmpty() ? QStringLiteral(".wav") : s->extension);
+        const QString ext = s->extension.isEmpty() ? QStringLiteral(".wav") : s->extension;
+        const QString audioFile = s->name + ext;
+        if (incremental) {
+            static const char* kAudioExts[] = {".wav", ".ogg", ".mp3", ".mid", ".midi"};
+            for (const char* ae : kAudioExts) {
+                const QString cand = s->name + QLatin1String(ae);
+                if (cand.compare(audioFile, Qt::CaseInsensitive) != 0) {
+                    const QString oldAudio = rootDir.filePath(QStringLiteral("sound/audio/") + cand);
+                    if (QFile::exists(oldAudio)) QFile::remove(oldAudio);
+                }
+            }
+        }
         if (!s->data.isEmpty()) {
             writeBinaryFile(rootDir.filePath(QStringLiteral("sound/audio/") + audioFile), s->data);
         }
@@ -1780,11 +1831,15 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     }
 
     // --- Backgrounds ---
+    bool bgImagesDirCreated = false;
     for (int i = 0; i < project.backgrounds.slotCount(); ++i) {
         const auto* bg = project.backgrounds.atSlot(i);
-        if (!bg) continue;
+        if (!bg || !shouldWriteRes(ResourceCategory::Backgrounds, bg->name)) continue;
         reportItem(QStringLiteral("background\\") + bg->name);
-        QDir().mkpath(rootDir.filePath(QStringLiteral("background/images")));
+        if (!bgImagesDirCreated) {
+            QDir().mkpath(rootDir.filePath(QStringLiteral("background/images")));
+            bgImagesDirCreated = true;
+        }
         if (!bg->image.isNull()) {
             bg->image.save(rootDir.filePath(QStringLiteral("background/images/%1.png").arg(bg->name)), "PNG");
         }
@@ -1817,7 +1872,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     // --- Paths ---
     for (int i = 0; i < project.paths.slotCount(); ++i) {
         const auto* pt = project.paths.atSlot(i);
-        if (!pt) continue;
+        if (!pt || !shouldWriteRes(ResourceCategory::Paths, pt->name)) continue;
         reportItem(QStringLiteral("paths\\") + pt->name);
         const int rmIdx = pt->backRoomName.isEmpty() ? pt->backRoomIndex : project.rooms.indexOfName(pt->backRoomName);
         const QString doc = buildXmlDocument([&](QXmlStreamWriter& xml) {
@@ -1841,7 +1896,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     // --- Scripts ---
     for (int i = 0; i < project.scripts.slotCount(); ++i) {
         const auto* sc = project.scripts.atSlot(i);
-        if (!sc) continue;
+        if (!sc || !shouldWriteRes(ResourceCategory::Scripts, sc->name)) continue;
         reportItem(QStringLiteral("scripts\\") + sc->name);
         writeTextFile(rootDir.filePath(QStringLiteral("scripts/%1.gml").arg(sc->name)), sc->code);
     }
@@ -1849,22 +1904,26 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     // --- Shaders ---
     for (int i = 0; i < project.shaders.slotCount(); ++i) {
         const auto* sh = project.shaders.atSlot(i);
-        if (!sh) continue;
+        if (!sh || !shouldWriteRes(ResourceCategory::Shaders, sh->name)) continue;
         reportItem(QStringLiteral("shaders\\") + sh->name);
         const QString combined = sh->vertexCode + kShaderMarker + sh->fragmentCode;
         writeTextFile(rootDir.filePath(QStringLiteral("shaders/%1.shader").arg(sh->name)), combined);
     }
 
     // --- Fonts ---
+    bool fontsDirCreated = false;
     for (int i = 0; i < project.fonts.slotCount(); ++i) {
         const auto* fOrig = project.fonts.atSlot(i);
-        if (!fOrig) continue;
+        if (!fOrig || !shouldWriteRes(ResourceCategory::Fonts, fOrig->name)) continue;
         reportItem(QStringLiteral("fonts\\") + fOrig->name);
         FontResource fCopy = *fOrig;
         if (fCopy.atlasDirty || fCopy.atlasImage.isNull() || fCopy.glyphs.isEmpty()) {
             FontAtlasBaker::bake(fCopy);
         }
-        QDir().mkpath(rootDir.filePath(QStringLiteral("fonts")));
+        if (!fontsDirCreated) {
+            QDir().mkpath(rootDir.filePath(QStringLiteral("fonts")));
+            fontsDirCreated = true;
+        }
         if (!fCopy.atlasImage.isNull()) {
             fCopy.atlasImage.save(rootDir.filePath(QStringLiteral("fonts/%1.png").arg(fCopy.name)), "PNG");
         }
@@ -1913,7 +1972,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     // --- Timelines ---
     for (int i = 0; i < project.timelines.slotCount(); ++i) {
         const auto* tl = project.timelines.atSlot(i);
-        if (!tl) continue;
+        if (!tl || !shouldWriteRes(ResourceCategory::Timelines, tl->name)) continue;
         reportItem(QStringLiteral("timelines\\") + tl->name);
         const QString doc = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("timeline"));
@@ -1933,7 +1992,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     // --- Objects ---
     for (int i = 0; i < project.objects.slotCount(); ++i) {
         const auto* obj = project.objects.atSlot(i);
-        if (!obj) continue;
+        if (!obj || !shouldWriteRes(ResourceCategory::Objects, obj->name)) continue;
         reportItem(QStringLiteral("objects\\") + obj->name);
         const auto fmtRef = [](const QString& s) {
             return s.isEmpty() ? QStringLiteral("<undefined>") : s;
@@ -1987,7 +2046,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     // --- Rooms ---
     for (int i = 0; i < project.rooms.slotCount(); ++i) {
         const auto* rm = project.rooms.atSlot(i);
-        if (!rm) continue;
+        if (!rm || !shouldWriteRes(ResourceCategory::Rooms, rm->name)) continue;
         reportItem(QStringLiteral("rooms\\") + rm->name);
         const QString doc = buildXmlDocument([&](QXmlStreamWriter& xml) {
             xml.writeStartElement(QStringLiteral("room"));
@@ -2118,21 +2177,24 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     }
 
     // --- Included files payloads ---
-    for (const auto& inc : project.includedFiles) {
-        if (inc.exists || !inc.data.isEmpty()) {
-            QString rel = inc.filePath.isEmpty() ? (inc.origName.isEmpty() ? inc.name : inc.origName) : inc.filePath;
-            rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
-            if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
-            if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
-            QString disp = QStringLiteral("datafiles\\") + rel;
-            disp.replace(QLatin1Char('/'), QLatin1Char('\\'));
-            reportItem(disp);
-            writeBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + rel), inc.data);
+    if (writeIncludedFiles) {
+        for (const auto& inc : project.includedFiles) {
+            if (inc.exists || !inc.data.isEmpty()) {
+                QString rel = inc.filePath.isEmpty() ? (inc.origName.isEmpty() ? inc.name : inc.origName) : inc.filePath;
+                rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
+                if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
+                QString disp = QStringLiteral("datafiles\\") + rel;
+                disp.replace(QLatin1Char('/'), QLatin1Char('\\'));
+                reportItem(disp);
+                writeBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + rel), inc.data);
+            }
         }
     }
 
     // --- Extensions ---
     for (const auto& ext : project.gmsExtensions) {
+        if (!shouldWriteRes(ResourceCategory::Extensions, ext.name)) continue;
         reportItem(QStringLiteral("extensions\\") + ext.name);
         if (!ext.rawXml.isEmpty()) {
             writeTextFile(rootDir.filePath(QStringLiteral("extensions/%1.extension.gmx").arg(ext.name)), ext.rawXml);
@@ -2233,11 +2295,104 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
         }
     }
 
+    // --- Incremental cleanup of deleted / renamed-away resource files ---
+    if (incremental) {
+        auto removeIfExists = [](const QString& p) {
+            if (QFile::exists(p)) QFile::remove(p);
+        };
+        for (const QString& delCfg : ds.deletedConfigs) {
+            bool stillExists = false;
+            for (const auto& c : configs) {
+                if (c.name == delCfg) { stillExists = true; break; }
+            }
+            if (!stillExists) {
+                removeIfExists(rootDir.filePath(QStringLiteral("Configs/%1.config.gmx").arg(delCfg)));
+            }
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Sprites)) {
+            if (project.sprites.findByName(del)) continue;
+            removeIfExists(rootDir.filePath(QStringLiteral("sprites/%1.sprite.gmx").arg(del)));
+            for (int k = 0; ; ++k) {
+                const QString fp = rootDir.filePath(QStringLiteral("sprites/images/%1_%2.png").arg(del).arg(k));
+                if (!QFile::exists(fp)) break;
+                QFile::remove(fp);
+            }
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Sounds)) {
+            if (project.sounds.findByName(del)) continue;
+            removeIfExists(rootDir.filePath(QStringLiteral("sound/%1.sound.gmx").arg(del)));
+            static const char* kAudioExts[] = {".wav", ".ogg", ".mp3", ".mid", ".midi"};
+            for (const char* ae : kAudioExts) {
+                removeIfExists(rootDir.filePath(QStringLiteral("sound/audio/%1%2").arg(del, QLatin1String(ae))));
+            }
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Backgrounds)) {
+            if (project.backgrounds.findByName(del)) continue;
+            removeIfExists(rootDir.filePath(QStringLiteral("background/%1.background.gmx").arg(del)));
+            removeIfExists(rootDir.filePath(QStringLiteral("background/images/%1.png").arg(del)));
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Paths)) {
+            if (!project.paths.findByName(del)) removeIfExists(rootDir.filePath(QStringLiteral("paths/%1.path.gmx").arg(del)));
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Scripts)) {
+            if (!project.scripts.findByName(del)) removeIfExists(rootDir.filePath(QStringLiteral("scripts/%1.gml").arg(del)));
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Shaders)) {
+            if (!project.shaders.findByName(del)) removeIfExists(rootDir.filePath(QStringLiteral("shaders/%1.shader").arg(del)));
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Fonts)) {
+            if (project.fonts.findByName(del)) continue;
+            removeIfExists(rootDir.filePath(QStringLiteral("fonts/%1.font.gmx").arg(del)));
+            removeIfExists(rootDir.filePath(QStringLiteral("fonts/%1.png").arg(del)));
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Timelines)) {
+            if (!project.timelines.findByName(del)) removeIfExists(rootDir.filePath(QStringLiteral("timelines/%1.timeline.gmx").arg(del)));
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Objects)) {
+            if (!project.objects.findByName(del)) removeIfExists(rootDir.filePath(QStringLiteral("objects/%1.object.gmx").arg(del)));
+        }
+        for (const QString& del : ds.deletedResources.value(ResourceCategory::Rooms)) {
+            if (!project.rooms.findByName(del)) removeIfExists(rootDir.filePath(QStringLiteral("rooms/%1.room.gmx").arg(del)));
+        }
+        for (const QString& delRelRaw : ds.deletedResources.value(ResourceCategory::IncludedFiles)) {
+            QString rel = delRelRaw;
+            rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
+            if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
+            bool stillActive = false;
+            for (const auto& inc : project.includedFiles) {
+                QString cur = inc.filePath.isEmpty() ? inc.name : inc.filePath;
+                cur.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                if (cur.startsWith(QLatin1Char('/'))) cur.remove(0, 1);
+                if (cur.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) cur.remove(0, 10);
+                if (cur.compare(rel, Qt::CaseInsensitive) == 0) { stillActive = true; break; }
+            }
+            if (!stillActive && !rel.isEmpty()) {
+                removeIfExists(rootDir.filePath(QStringLiteral("datafiles/") + rel));
+            }
+        }
+        for (const QString& delExt : ds.deletedResources.value(ResourceCategory::Extensions)) {
+            bool stillActive = false;
+            for (const auto& e : project.gmsExtensions) {
+                if (e.name == delExt) { stillActive = true; break; }
+            }
+            if (stillActive) continue;
+            removeIfExists(rootDir.filePath(QStringLiteral("extensions/%1.extension.gmx").arg(delExt)));
+            const QString delDir = rootDir.filePath(QStringLiteral("extensions/%1").arg(delExt));
+            if (QDir(delDir).exists()) {
+                QDir(delDir).removeRecursively();
+            }
+        }
+    }
+
     // --- Help RTF ---
-    reportItem(fi.fileName());
-    writeTextFile(rootDir.filePath(QStringLiteral("help.rtf")), project.gameInfo.rtfText);
+    if (writeHelpRtf) {
+        writeTextFile(rootDir.filePath(QStringLiteral("help.rtf")), project.gameInfo.rtfText);
+    }
 
     // --- Root <Name>.project.gmx ---
+    if (writeRootXml) {
+    reportItem(fi.fileName());
     const QString projectXml = buildXmlDocument([&](QXmlStreamWriter& xml) {
         xml.writeStartElement(QStringLiteral("assets"));
 
@@ -2415,6 +2570,7 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
         res.errorMessage = QStringLiteral("Unable to write %1").arg(path);
         return res;
     }
+    } // if (writeRootXml)
 
     if (options.onProgress) {
         options.onProgress(100, fi.fileName());

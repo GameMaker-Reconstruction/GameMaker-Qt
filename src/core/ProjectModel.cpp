@@ -82,6 +82,115 @@ void GmsConfig::setOptionValue(const QString& key, const QString& value) {
 }
 
 // ============================================================================
+// ProjectDirtyState helpers
+// ============================================================================
+void ProjectDirtyState::clearAllClean() {
+    fullSaveRequired = false;
+    projectIndexDirty = false;
+    settingsDirty = false;
+    gameInfoDirty = false;
+    configsDirty = false;
+    includedFilesDirty = false;
+    triggersDirty = false;
+    dirtyResources.clear();
+    deletedResources.clear();
+    dirtyTrees.clear();
+    dirtyConfigs.clear();
+    deletedConfigs.clear();
+}
+
+void ProjectDirtyState::markFullSave() {
+    clearAllClean();
+    fullSaveRequired = true;
+}
+
+void ProjectDirtyState::markResourceDirty(ResourceCategory cat, const QString& name) {
+    if (name.isEmpty()) {
+        return;
+    }
+    dirtyResources[cat].insert(name);
+    deletedResources[cat].remove(name);
+    dirtyTrees.insert(cat);
+    projectIndexDirty = true;
+    if (cat == ResourceCategory::IncludedFiles) {
+        includedFilesDirty = true;
+    } else if (cat == ResourceCategory::Triggers) {
+        triggersDirty = true;
+    } else if (cat == ResourceCategory::Macros) {
+        settingsDirty = true;
+    }
+}
+
+void ProjectDirtyState::markResourceDeleted(ResourceCategory cat, const QString& name) {
+    if (name.isEmpty()) {
+        return;
+    }
+    dirtyResources[cat].remove(name);
+    deletedResources[cat].insert(name);
+    dirtyTrees.insert(cat);
+    projectIndexDirty = true;
+    if (cat == ResourceCategory::IncludedFiles) {
+        includedFilesDirty = true;
+    } else if (cat == ResourceCategory::Triggers) {
+        triggersDirty = true;
+    } else if (cat == ResourceCategory::Macros) {
+        settingsDirty = true;
+    }
+}
+
+void ProjectDirtyState::markResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) {
+    if (oldName == newName) {
+        markResourceDirty(cat, newName);
+        return;
+    }
+    markResourceDeleted(cat, oldName);
+    markResourceDirty(cat, newName);
+}
+
+void ProjectDirtyState::markCategoryTreeDirty(ResourceCategory cat) {
+    dirtyTrees.insert(cat);
+    projectIndexDirty = true;
+}
+
+bool ProjectDirtyState::isResourceDirty(ResourceCategory cat, const QString& name) const {
+    if (fullSaveRequired) {
+        return true;
+    }
+    const auto it = dirtyResources.constFind(cat);
+    return it != dirtyResources.constEnd() && it.value().contains(name);
+}
+
+bool ProjectDirtyState::hasCategoryChanges(ResourceCategory cat) const {
+    if (fullSaveRequired) {
+        return true;
+    }
+    if (dirtyTrees.contains(cat)) {
+        return true;
+    }
+    const auto dit = dirtyResources.constFind(cat);
+    if (dit != dirtyResources.constEnd() && !dit.value().isEmpty()) {
+        return true;
+    }
+    const auto rit = deletedResources.constFind(cat);
+    return rit != deletedResources.constEnd() && !rit.value().isEmpty();
+}
+
+bool ProjectDirtyState::hasAnyChanges() const {
+    if (fullSaveRequired || projectIndexDirty || settingsDirty || gameInfoDirty ||
+        configsDirty || includedFilesDirty || triggersDirty ||
+        !dirtyTrees.isEmpty() || !dirtyConfigs.isEmpty() || !deletedConfigs.isEmpty()) {
+        return true;
+    }
+    for (auto it = dirtyResources.constBegin(); it != dirtyResources.constEnd(); ++it) {
+        if (!it.value().isEmpty()) return true;
+    }
+    for (auto it = deletedResources.constBegin(); it != deletedResources.constEnd(); ++it) {
+        if (!it.value().isEmpty()) return true;
+    }
+    return false;
+}
+
+// ============================================================================
 // Project helpers
 // ============================================================================
 QString defaultPrefixForCategory(ResourceCategory cat) {
@@ -141,6 +250,7 @@ Project Project::createEmpty(ProjectDialect dialect) {
                                         "\\viewkind4\\uc1\\pard\\f0\\fs20\\par\r\n}");
     p.synchronizeTreesAndOrders();
     p.dirty = false;
+    p.dirtyState.markFullSave();
     return p;
 }
 
@@ -326,6 +436,7 @@ QString Project::createResource(ResourceCategory cat, const QString& preferredNa
     }
 
     dirty = true;
+    dirtyState.markResourceDirty(cat, name);
     return name;
 }
 
@@ -338,6 +449,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             sprites.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -347,6 +459,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             sounds.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -356,6 +469,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             backgrounds.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -365,6 +479,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             paths.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -374,6 +489,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             scripts.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -383,6 +499,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             shaders.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -392,6 +509,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             fonts.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -401,6 +519,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             timelines.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -410,6 +529,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             objects.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -420,6 +540,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             const int slot = rooms.append(std::move(c));
             roomOrder.append(slot);
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -429,6 +550,7 @@ QString Project::duplicateResource(ResourceCategory cat, const QString& sourceNa
             c.name = newName;
             triggers.append(std::move(c));
             dirty = true;
+            dirtyState.markResourceDirty(cat, newName);
             return newName;
         }
         break;
@@ -455,8 +577,10 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
             // Update object references
             for (int i = 0; i < objects.slotCount(); ++i) {
                 if (auto* o = objects.atSlot(i)) {
-                    if (o->spriteName == oldName) o->spriteName = newName;
-                    if (o->maskName == oldName) o->maskName = newName;
+                    bool refChanged = false;
+                    if (o->spriteName == oldName) { o->spriteName = newName; refChanged = true; }
+                    if (o->maskName == oldName) { o->maskName = newName; refChanged = true; }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
                 }
             }
         }
@@ -470,12 +594,14 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
             ok = true;
             for (int i = 0; i < rooms.slotCount(); ++i) {
                 if (auto* rm = rooms.atSlot(i)) {
+                    bool refChanged = false;
                     for (auto& bg : rm->backgrounds) {
-                        if (bg.bgName == oldName) bg.bgName = newName;
+                        if (bg.bgName == oldName) { bg.bgName = newName; refChanged = true; }
                     }
                     for (auto& t : rm->tiles) {
-                        if (t.bgName == oldName) t.bgName = newName;
+                        if (t.bgName == oldName) { t.bgName = newName; refChanged = true; }
                     }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Rooms, rm->name);
                 }
             }
         }
@@ -501,23 +627,27 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
             ok = true;
             for (int i = 0; i < objects.slotCount(); ++i) {
                 if (auto* o = objects.atSlot(i)) {
-                    if (o->parentName == oldName) o->parentName = newName;
+                    bool refChanged = false;
+                    if (o->parentName == oldName) { o->parentName = newName; refChanged = true; }
                     for (auto& ev : o->events) {
-                        if (ev.eventObjName == oldName) ev.eventObjName = newName;
+                        if (ev.eventObjName == oldName) { ev.eventObjName = newName; refChanged = true; }
                         for (auto& act : ev.actions) {
-                            if (act.whoName == oldName) act.whoName = newName;
+                            if (act.whoName == oldName) { act.whoName = newName; refChanged = true; }
                         }
                     }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
                 }
             }
             for (int i = 0; i < rooms.slotCount(); ++i) {
                 if (auto* rm = rooms.atSlot(i)) {
+                    bool refChanged = false;
                     for (auto& v : rm->views) {
-                        if (v.followObjName == oldName) v.followObjName = newName;
+                        if (v.followObjName == oldName) { v.followObjName = newName; refChanged = true; }
                     }
                     for (auto& inst : rm->instances) {
-                        if (inst.objName == oldName) inst.objName = newName;
+                        if (inst.objName == oldName) { inst.objName = newName; refChanged = true; }
                     }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Rooms, rm->name);
                 }
             }
         }
@@ -528,7 +658,10 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
             ok = true;
             for (int i = 0; i < paths.slotCount(); ++i) {
                 if (auto* p = paths.atSlot(i)) {
-                    if (p->backRoomName == oldName) p->backRoomName = newName;
+                    if (p->backRoomName == oldName) {
+                        p->backRoomName = newName;
+                        dirtyState.markResourceDirty(ResourceCategory::Paths, p->name);
+                    }
                 }
             }
         }
@@ -539,9 +672,11 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
             ok = true;
             for (int i = 0; i < objects.slotCount(); ++i) {
                 if (auto* o = objects.atSlot(i)) {
+                    bool refChanged = false;
                     for (auto& ev : o->events) {
-                        if (ev.triggerName == oldName) ev.triggerName = newName;
+                        if (ev.triggerName == oldName) { ev.triggerName = newName; refChanged = true; }
                     }
+                    if (refChanged) dirtyState.markResourceDirty(ResourceCategory::Objects, o->name);
                 }
             }
         }
@@ -570,6 +705,7 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
             trees[cat].renameResource(oldName, newName);
         }
         dirty = true;
+        dirtyState.markResourceRenamed(cat, oldName, newName);
     }
     return ok;
 }
@@ -598,7 +734,13 @@ bool Project::deleteResource(ResourceCategory cat, const QString& name) {
     case ResourceCategory::Triggers:    ok = triggers.removeByName(name); break;
     case ResourceCategory::IncludedFiles:
         for (int i = 0; i < includedFiles.size(); ++i) {
-            if (includedFiles[i].name == name) { includedFiles.removeAt(i); ok = true; break; }
+            if (includedFiles[i].name == name) {
+                const QString delKey = includedFiles[i].filePath.isEmpty() ? includedFiles[i].name : includedFiles[i].filePath;
+                includedFiles.removeAt(i);
+                dirtyState.markResourceDeleted(ResourceCategory::IncludedFiles, delKey);
+                ok = true;
+                break;
+            }
         }
         break;
     case ResourceCategory::Extensions:
@@ -620,6 +762,9 @@ bool Project::deleteResource(ResourceCategory cat, const QString& name) {
             trees[cat].removeResource(name);
         }
         dirty = true;
+        if (cat != ResourceCategory::IncludedFiles) {
+            dirtyState.markResourceDeleted(cat, name);
+        }
     }
     return ok;
 }

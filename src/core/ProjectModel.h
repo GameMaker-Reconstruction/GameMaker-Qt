@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QPair>
 #include <QPointF>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -673,6 +674,38 @@ struct GmsConfig {
 };
 
 // ============================================================================
+// Per-resource dirty tracking for fast incremental saves (.project.gmx / .gm82)
+// ============================================================================
+struct ProjectDirtyState {
+    // True when the project has never been saved to its current target path/format
+    // or requires a full rewrite of all files.
+    bool fullSaveRequired = true;
+
+    bool projectIndexDirty = false;  // Root .project.gmx / .gm82 manifest
+    bool settingsDirty = false;      // GM8 settings/, constants, extensions, game_information
+    bool gameInfoDirty = false;      // help.rtf / game_information.rtf
+    bool configsDirty = false;       // All GMS Configs/*.config.gmx
+    bool includedFilesDirty = false; // All datafiles/ payloads
+    bool triggersDirty = false;      // All GM8 triggers/
+
+    QMap<ResourceCategory, QSet<QString>> dirtyResources;
+    QMap<ResourceCategory, QSet<QString>> deletedResources;
+    QSet<ResourceCategory> dirtyTrees; // Categories whose tree.yyd / index.yyd changed
+    QSet<QString> dirtyConfigs;
+    QSet<QString> deletedConfigs;
+
+    void clearAllClean();
+    void markFullSave();
+    void markResourceDirty(ResourceCategory cat, const QString& name);
+    void markResourceDeleted(ResourceCategory cat, const QString& name);
+    void markResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName);
+    void markCategoryTreeDirty(ResourceCategory cat);
+    bool isResourceDirty(ResourceCategory cat, const QString& name) const;
+    bool hasCategoryChanges(ResourceCategory cat) const;
+    bool hasAnyChanges() const;
+};
+
+// ============================================================================
 // Unified Project Container
 // ============================================================================
 struct Project {
@@ -722,6 +755,7 @@ struct Project {
     int tutorialPage = 0;
 
     bool dirty = false;
+    ProjectDirtyState dirtyState;
 
     static Project createEmpty(ProjectDialect dialect);
 

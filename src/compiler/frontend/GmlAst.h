@@ -88,6 +88,8 @@ struct StmtNode {
     StmtKind kind = StmtKind::Empty;
     int line = 1;
     int column = 1;
+    int32_t charOffset = -1;     // 0-based UTF-16 char offset of statement start
+    int32_t endCharOffset = -1;  // Closing brace / until offset for debug stepping
 
     TokenKind op = TokenKind::Assign; // For Assign
     ExprNode* expr = nullptr;         // Condition / target / return value / lhs
@@ -121,12 +123,13 @@ struct GmlProgram {
         return &n;
     }
 
-    StmtNode* allocStmt(StmtKind k, int line = 1, int col = 1) {
+    StmtNode* allocStmt(StmtKind k, int line = 1, int col = 1, int32_t charOffset = -1) {
         stmtPool.emplace_back();
         StmtNode& n = stmtPool.back();
         n.kind = k;
         n.line = line;
         n.column = col;
+        n.charOffset = charOffset;
         return &n;
     }
 

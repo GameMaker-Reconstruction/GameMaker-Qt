@@ -151,7 +151,6 @@ private:
 
     // Runtime tab widgets (built-in gm-compiler options + GMS 1.4 / GM 8.x runners)
     QLineEdit* m_gmsRunnerEdit = nullptr;
-    QLineEdit* m_gmsDebuggerEdit = nullptr;
     QLineEdit* m_gmsExtraArgsEdit = nullptr;
     QLineEdit* m_gm8RunnerEdit = nullptr;
     QLineEdit* m_gm8ExtraArgsEdit = nullptr;

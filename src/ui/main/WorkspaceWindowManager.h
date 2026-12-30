@@ -49,7 +49,7 @@ signals:
 private:
     void trackEditor(ResourceEditorWindow* editor, QMdiSubWindow* mdiSub, VclPopOutWindow* popOut);
 
-    bool m_popOutMode = false;
+    bool m_popOutMode = true;
     bool m_destroying = false;
     int m_popOutCascadeStep = 0;
 

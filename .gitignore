@@ -1,5 +1,7 @@
 # Build outputs
 /build/
+/build-*/
+/dist/
 /out/
 /cmake-build-*/
 CMakeUserPresets.json
@@ -22,6 +24,7 @@ CMakeUserPresets.json
 *.so
 *.dylib
 *.a
+!/runtime/**
 
 # IDE / OS / temp files
 /.vs/

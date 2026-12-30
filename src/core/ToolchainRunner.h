@@ -60,7 +60,9 @@ public:
     // Built-in compiler & runtime path / argument helpers
     static QString resolveBuiltInCompiler();
     static QString resolveGmsRunner(const AppSettings& settings, const QString& compilerPath);
-    static QString resolveGmsDebugger(const AppSettings& settings, const QString& compilerPath);
+    static QString resolveGmsRunnerForTarget(const AppSettings& settings,
+                                             const QString& compilerPath,
+                                             const QString& targetPlatformDir);
     static QString resolveGm8RunnerDataPath(const AppSettings& settings);
     static QString sanitizeGameName(const QString& rawName);
     static QStringList splitCommandArgs(const QString& raw);
@@ -76,6 +78,8 @@ signals:
     void busyChanged(bool busy);
     void finished(bool success, int exitCode, const QString& summary);
     void toolchainMissing(ProjectDialect dialect, const QString& detail);
+    void debugSessionReady(const QString& host, int port, const QString& yydebugPath, const QString& projectName);
+    void debugSessionEnded();
 
 private:
     enum class Stage {
@@ -108,13 +112,11 @@ private:
 
     QString m_resolvedCompiler;
     QString m_resolvedRunner;
-    QString m_resolvedDebugger;
     QString m_buildTempDir;
     QString m_buildCacheDir;
     QString m_buildOutputDir;
 
     QProcess* m_runnerProc = nullptr;
-    QProcess* m_debuggerProc = nullptr;
     QVector<QPointer<QThread>> m_compileThreads;
     std::shared_ptr<std::atomic<bool>> m_cancelFlag;
     quint64 m_buildGen = 0;

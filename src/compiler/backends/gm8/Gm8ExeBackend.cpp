@@ -1243,10 +1243,12 @@ bool resolveRunnerFiles(const CompileOptions& options, RunnerFiles& out, QString
         }
     }
 
-    // 2. Self-contained portable EXE-adjacent locations (unified GM 8.2 runner in runtime/gm8/)
+    // 2. Self-contained portable EXE-adjacent locations (unified GM 8.2 runner in runtime/gm8/windows/)
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList searchDirs = {
         Gm8ExtensionManager::ideGm8RuntimeDir(),
+        QDir(appDir).filePath(QStringLiteral("runtime/gm8")),
+        QDir(appDir).filePath(QStringLiteral("../runtime/gm8/windows")),
         QDir(appDir).filePath(QStringLiteral("gm8_runtime")),
         appDir,
     };

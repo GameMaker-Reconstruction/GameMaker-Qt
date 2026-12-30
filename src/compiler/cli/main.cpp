@@ -44,11 +44,10 @@ QString stripQuotes(const QString& s) {
 
 int main(int argc, char* argv[]) {
     // QGuiApplication is required by QFont / FontAtlasBaker for unbaked fonts.
-    // On headless Unix without a display server, fall back to the offscreen QPA plugin.
+    // On Linux/Unix, default to the offscreen QPA plugin so the CLI compiler never
+    // attempts to connect to Wayland/X11 (works cleanly in WSL, SSH, Docker, and CI).
 #if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
-    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") &&
-        qEnvironmentVariableIsEmpty("DISPLAY") &&
-        qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
         qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
     }
 #endif
@@ -82,9 +81,10 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        // Key=Value flags (/key=val or --key=val)
+        // Key=Value flags (/key=val or --key=val), while avoiding Unix absolute paths (which contain '/' after index 0)
         const int eq = a.indexOf(QLatin1Char('='));
-        if (eq > 0 && (a.startsWith(QLatin1Char('/')) || a.startsWith(QLatin1Char('-')))) {
+        const bool isSlashFlag = a.startsWith(QLatin1Char('/')) && (eq < 0 ? (a.indexOf(QLatin1Char('/'), 1) < 0) : (a.indexOf(QLatin1Char('/'), 1) < 0 || a.indexOf(QLatin1Char('/'), 1) > eq));
+        if (eq > 0 && (isSlashFlag || a.startsWith(QLatin1Char('-')))) {
             QString key = a.left(eq).toLower();
             while (key.startsWith(QLatin1Char('/')) || key.startsWith(QLatin1Char('-'))) {
                 key.remove(0, 1);
@@ -129,8 +129,10 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        // Ignore known GMAssetCompiler switch-only flags (/c, /cvm, /trun, etc.)
-        if (a.startsWith(QLatin1Char('/')) || a.startsWith(QLatin1Char('-'))) {
+        // Ignore known GMAssetCompiler switch-only flags (/c, /cvm, /trun, etc.),
+        // without swallowing Unix absolute file paths (e.g. /home/user/game.project.gmx).
+        if (a.startsWith(QLatin1Char('-')) ||
+            (a.startsWith(QLatin1Char('/')) && a.indexOf(QLatin1Char('/'), 1) < 0 && !QFileInfo::exists(a))) {
             continue;
         }
 

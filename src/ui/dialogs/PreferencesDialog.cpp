@@ -1,4 +1,5 @@
 #include "ui/dialogs/PreferencesDialog.h"
+#include "core/Gm8ExtensionManager.h"
 #include "core/LocalizationManager.h"
 #include "skin/SkinManager.h"
 
@@ -529,7 +530,7 @@ QWidget* PreferencesDialog::createWebServerTab() {
 }
 
 // ============================================================================
-// Tab 6: Runtime (Runner / Debugger / Built-in Compiler Options)
+// Tab 6: Runtime (Runners & Built-in Compiler Options)
 // ============================================================================
 QWidget* PreferencesDialog::createRuntimeTab() {
     auto* page = new QWidget();
@@ -537,7 +538,7 @@ QWidget* PreferencesDialog::createRuntimeTab() {
     outer->setGeometry(1, 1, 603, 378);
 
     auto* gmsGrp = new QGroupBox(tr(" GameMaker: Studio 1.4 Runtime "), outer);
-    gmsGrp->setGeometry(13, 14, 575, 134);
+    gmsGrp->setGeometry(13, 14, 575, 102);
 
     auto addExeRow = [&](QGroupBox* host, int y, const QString& lbl, QLineEdit*& edit,
                          const QString& title, bool allowRundata = false) {
@@ -560,20 +561,20 @@ QWidget* PreferencesDialog::createRuntimeTab() {
         });
     };
 
-    addExeRow(gmsGrp, 24, tr("Windows Runner (Runner.exe):"), m_gmsRunnerEdit, tr("Select GMS Runner Executable"));
-    m_gmsRunnerEdit->setPlaceholderText(tr("Default: <IDE>/runtime/gms/Runner.exe (optional override...)"));
-    addExeRow(gmsGrp, 56, tr("Debugger (GMDebug):"), m_gmsDebuggerEdit, tr("Select GMS Debugger Executable"));
+    addExeRow(gmsGrp, 24, tr("GMS Runner:"), m_gmsRunnerEdit, tr("Select GMS Runner Executable"));
+    m_gmsRunnerEdit->setPlaceholderText(
+        tr("Default: <IDE>/runtime/gms/%1/ (optional override...)").arg(Gm8ExtensionManager::hostPlatformName()));
 
-    (new QLabel(tr("Extra Compiler Arguments:"), gmsGrp))->setGeometry(14, 90, 180, 15);
+    (new QLabel(tr("Extra Compiler Arguments:"), gmsGrp))->setGeometry(14, 58, 180, 15);
     m_gmsExtraArgsEdit = new QLineEdit(gmsGrp);
-    m_gmsExtraArgsEdit->setGeometry(198, 88, 362, 19);
+    m_gmsExtraArgsEdit->setGeometry(198, 56, 362, 19);
     m_gmsExtraArgsEdit->setPlaceholderText(tr("Optional extra arguments for built-in compiler"));
 
     auto* gm8Grp = new QGroupBox(tr(" GameMaker 8.0 / 8.1 / 8.2 Runtime "), outer);
-    gm8Grp->setGeometry(13, 162, 575, 136);
+    gm8Grp->setGeometry(13, 130, 575, 136);
 
     addExeRow(gm8Grp, 24, tr("GM 8.x Runner Data (rundata):"), m_gm8RunnerEdit, tr("Select GM 8.x rundata"), true);
-    m_gm8RunnerEdit->setPlaceholderText(tr("Default: <IDE>/runtime/gm8/rundata (optional override...)"));
+    m_gm8RunnerEdit->setPlaceholderText(tr("Default: <IDE>/runtime/gm8/windows/rundata (optional override...)"));
 
     (new QLabel(tr("Extra Compiler Arguments:"), gm8Grp))->setGeometry(14, 58, 180, 15);
     m_gm8ExtraArgsEdit = new QLineEdit(gm8Grp);
@@ -685,7 +686,6 @@ void PreferencesDialog::populateFromSettings() {
     m_webAllowedIpsEdit->setPlainText(m_settings.webAllowedIps);
 
     m_gmsRunnerEdit->setText(m_settings.gmsRunnerPath);
-    m_gmsDebuggerEdit->setText(m_settings.gmsDebuggerPath);
     m_gmsExtraArgsEdit->setText(m_settings.gmsExtraCompilerArgs);
 
     m_gm8RunnerEdit->setText(m_settings.gm8RunnerPath);
@@ -783,7 +783,6 @@ void PreferencesDialog::collectIntoSettings() {
     m_settings.webAllowedIps = m_webAllowedIpsEdit->toPlainText();
 
     m_settings.gmsRunnerPath = m_gmsRunnerEdit->text().trimmed();
-    m_settings.gmsDebuggerPath = m_gmsDebuggerEdit->text().trimmed();
     m_settings.gmsExtraCompilerArgs = m_gmsExtraArgsEdit->text().trimmed();
 
     m_settings.gm8RunnerPath = m_gm8RunnerEdit->text().trimmed();

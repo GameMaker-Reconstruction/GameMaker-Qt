@@ -87,9 +87,17 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
     size_t i = 0;
     int line = 1;
     int col = 1;
+    int32_t utf16Off = 0;
 
     auto advance = [&]() -> char {
         const char c = source[i++];
+        const uint8_t b = static_cast<uint8_t>(c);
+        if (b < 0x80u) {
+            ++utf16Off;
+        } else if ((b & 0xC0u) != 0x80u) {
+            // UTF-8 lead byte: 4-byte sequence maps to surrogate pair (2 UTF-16 units), 2/3-byte to 1
+            utf16Off += ((b & 0xF8u) == 0xF0u) ? 2 : 1;
+        }
         if (c == '\n') {
             ++line;
             col = 1;
@@ -155,6 +163,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
 
         const int tokLine = line;
         const int tokCol = col;
+        const int32_t tokOff = utf16Off;
         const size_t start = i;
 
         // Strings: GMS 1.4 uses raw '...' or "..." strings (no backslash escaping!)
@@ -177,6 +186,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
             tok.stringValue.assign(source.substr(contentStart, contentEnd - contentStart));
             tok.line = tokLine;
             tok.column = tokCol;
+            tok.charOffset = tokOff;
             tokens.push_back(std::move(tok));
             continue;
         }
@@ -199,6 +209,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
             tok.isInt64 = (val > 0x7FFFFFFFull);
             tok.line = tokLine;
             tok.column = tokCol;
+            tok.charOffset = tokOff;
             tokens.push_back(std::move(tok));
             continue;
         }
@@ -223,6 +234,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
                 tok.isInt64 = (val > 0x7FFFFFFFull);
                 tok.line = tokLine;
                 tok.column = tokCol;
+                tok.charOffset = tokOff;
                 tokens.push_back(std::move(tok));
                 continue;
             }
@@ -256,6 +268,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
             }
             tok.line = tokLine;
             tok.column = tokCol;
+            tok.charOffset = tokOff;
             tokens.push_back(std::move(tok));
             continue;
         }
@@ -269,6 +282,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
             tok.lexeme = ident;
             tok.line = tokLine;
             tok.column = tokCol;
+            tok.charOffset = tokOff;
             tokens.push_back(std::move(tok));
             continue;
         }
@@ -281,6 +295,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
             tok.lexeme = source.substr(start, count);
             tok.line = tokLine;
             tok.column = tokCol;
+            tok.charOffset = tokOff;
             tokens.push_back(std::move(tok));
         };
 
@@ -375,6 +390,7 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
     eof.kind = TokenKind::Eof;
     eof.line = line;
     eof.column = col;
+    eof.charOffset = utf16Off;
     tokens.push_back(std::move(eof));
     return tokens;
 }

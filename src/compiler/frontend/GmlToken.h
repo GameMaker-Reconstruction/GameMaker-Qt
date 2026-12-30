@@ -110,6 +110,7 @@ struct GmlToken {
     std::string stringValue; // Used for String tokens (processed GMS 1.4 escapes/quotes)
     int line = 1;
     int column = 1;
+    int32_t charOffset = 0;  // 0-based UTF-16 code unit offset in source (for .yydebug DBGI)
 };
 
 } // namespace gmide::compiler

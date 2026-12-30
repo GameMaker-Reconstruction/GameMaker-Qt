@@ -14,9 +14,34 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Multimedia LinguistTools)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets LinguistTools)
 
 qt_standard_project_setup()
+
+# Release binary size & dead-code elimination options
+option(GMIDE_ENABLE_LTCG "Enable Link-Time Code Generation (/GL /LTCG or -flto) for smaller release binaries" OFF)
+if(MSVC)
+    add_compile_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:/Gy>
+                        $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:/Gw>)
+    add_link_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:/OPT:REF>
+                     $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:/OPT:ICF>)
+    if(GMIDE_ENABLE_LTCG)
+        add_compile_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:/GL>)
+        add_link_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:/LTCG>)
+        set(CMAKE_STATIC_LINKER_FLAGS_RELEASE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE} /LTCG")
+        set(CMAKE_STATIC_LINKER_FLAGS_MINSIZEREL "${CMAKE_STATIC_LINKER_FLAGS_MINSIZEREL} /LTCG")
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-ffunction-sections>
+                        $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-fdata-sections>)
+    if(NOT APPLE)
+        add_link_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,--gc-sections>)
+    endif()
+    if(GMIDE_ENABLE_LTCG)
+        add_compile_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-flto>)
+        add_link_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-flto>)
+    endif()
+endif()
 
 # Core domain library (no Qt Widgets dependency)
 add_library(gmide_core STATIC
@@ -147,6 +172,7 @@ add_library(gmide_compiler STATIC
     src/compiler/CompilerDriver.h
     src/compiler/CompilerDriver.cpp
     src/compiler/assets/BinaryBuffer.h
+    src/compiler/assets/MiniaudioConfig.h
     src/compiler/assets/MiniaudioImpl.c
     src/compiler/assets/AudioTranscoder.h
     src/compiler/assets/AudioTranscoder.cpp
@@ -178,12 +204,15 @@ add_library(gmide_compiler STATIC
 )
 target_include_directories(gmide_compiler
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio
+           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio
 )
 target_link_libraries(gmide_compiler
     PUBLIC gmide_formats gmide_core gm_vorbis gm_ogg Qt6::Core Qt6::Gui
     PRIVATE glslang::glslang glslang::glslang-default-resource-limits
 )
+if(UNIX AND NOT APPLE)
+    target_link_libraries(gmide_compiler PUBLIC pthread dl)
+endif()
 
 # Standalone CLI compiler executable (invoked by IDE ToolchainRunner and usable from CI/CLI)
 add_executable(gm_compiler
@@ -273,6 +302,11 @@ add_library(gmide_ui STATIC
     src/ui/editors/GlobalGameSettingsDialog.cpp
     src/ui/editors/ExtensionEditorForm.h
     src/ui/editors/ExtensionEditorForm.cpp
+    src/debugger/GmsDebugTypes.h
+    src/debugger/GmsDebugClient.h
+    src/debugger/GmsDebugClient.cpp
+    src/ui/debugger/GmsDebuggerWindow.h
+    src/ui/debugger/GmsDebuggerWindow.cpp
     src/ui/main/CompileForm.h
     src/ui/main/CompileForm.cpp
     src/ui/main/ResourceTreeWidget.h
@@ -289,7 +323,10 @@ add_library(gmide_ui STATIC
     src/ui/dialogs/ProgressDialog.cpp
 )
 target_include_directories(gmide_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(gmide_ui PUBLIC gmide_core gmide_formats gmide_compiler gmide_skin Qt6::Widgets Qt6::Multimedia)
+target_link_libraries(gmide_ui PUBLIC gmide_core gmide_formats gmide_compiler gmide_skin Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(gmide_ui PUBLIC ws2_32)
+endif()
 
 # Main executable
 set(GMIDE_APP_SOURCES
@@ -316,6 +353,51 @@ add_custom_command(TARGET GameMakerQt POST_BUILD
         "$<TARGET_FILE_DIR:GameMakerQt>/resources"
     COMMENT "Syncing GameMaker-Qt runtime resources..."
 )
+
+# Sync portable runtimes next to executables (GM8 Win32 runner on all hosts + host-platform GMS runner)
+if(WIN32)
+    set(GMIDE_HOST_RUNTIME_PLATFORM "windows")
+elseif(APPLE)
+    set(GMIDE_HOST_RUNTIME_PLATFORM "macos")
+else()
+    set(GMIDE_HOST_RUNTIME_PLATFORM "linux")
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gm8/windows")
+    add_custom_command(TARGET gm_compiler POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:gm_compiler>/runtime/gm8/windows"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gm8/windows"
+            "$<TARGET_FILE_DIR:gm_compiler>/runtime/gm8/windows"
+        COMMENT "Syncing portable GM 8.x runtime..."
+    )
+    add_custom_command(TARGET GameMakerQt POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gm8/windows"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gm8/windows"
+            "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gm8/windows"
+        COMMENT "Syncing portable GM 8.x runtime..."
+    )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}")
+    add_custom_command(TARGET GameMakerQt POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
+            "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/${GMIDE_HOST_RUNTIME_PLATFORM}"
+        COMMENT "Syncing portable GMS 1.4 (${GMIDE_HOST_RUNTIME_PLATFORM}) runtime..."
+    )
+    if(UNIX AND NOT APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/linux/runner")
+        add_custom_command(TARGET GameMakerQt POST_BUILD
+            COMMAND chmod +x "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/linux/runner"
+        )
+    elseif(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gms/macos/YoYoRunner.app/Contents/MacOS/Mac_Runner")
+        add_custom_command(TARGET GameMakerQt POST_BUILD
+            COMMAND chmod +x "$<TARGET_FILE_DIR:GameMakerQt>/runtime/gms/macos/YoYoRunner.app/Contents/MacOS/Mac_Runner"
+        )
+    endif()
+endif()
 
 # Localization scaffolding (translations/*.ts -> *.qm)
 file(GLOB GMIDE_TS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/resources/translations/*.ts")

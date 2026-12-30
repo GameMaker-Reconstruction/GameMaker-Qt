@@ -616,7 +616,9 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
                                      ? (snd->extension.isEmpty() ? QStringLiteral(".wav") : snd->extension)
                                      : ar.outputExtension;
 
-        QString baseName = QFileInfo(snd->origName).completeBaseName();
+        QString normOrig = snd->origName;
+        normOrig.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        QString baseName = QFileInfo(normOrig).completeBaseName();
         if (baseName.isEmpty()) baseName = snd->name;
         const QString fileName = baseName + (finalExt.startsWith(QLatin1Char('.')) ? finalExt : (QLatin1Char('.') + finalExt));
 
@@ -1020,6 +1022,7 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
     // 4. Room & instance creation codes
     QVector<int32_t> roomCodeIdx(rooms.size(), -1);
     QVector<QVector<int32_t>> instCodeIdx(rooms.size());
+    std::vector<std::string> instDebugNames;
     for (int i = 0; i < rooms.size(); ++i) {
         const RoomResource* rm = rooms[i];
         if (!rm->creationCode.trimmed().isEmpty()) {
@@ -1034,6 +1037,7 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
                     QStringLiteral("gml_RoomCC_%1_%2_Create").arg(rm->name).arg(jobs.size()).toStdString();
                 instCodeIdx[i][k] = enqueueJob(
                     entryName, QStringLiteral("%1 (%2)").arg(rm->name, inst.name), inst.creationCode);
+                instDebugNames.push_back(inst.name.toStdString());
             }
         }
     }
@@ -2149,9 +2153,19 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
     }
 
     // ------------------------------------------------------------------------
-    // 5. Write data.win (<gameName>.win) & options.ini in a single sequential write
+    // 5. Write data package (<gameName>.win / .unx / .ios), optional .yydebug, & options.ini
     // ------------------------------------------------------------------------
-    const QString winPath = QDir(outDir).filePath(gameName + QStringLiteral(".win"));
+    const QString tgtLow = options.targetMachine.trimmed().toLower();
+    QString dataExt = QStringLiteral(".win");
+    QString iniSection = QStringLiteral("Windows");
+    if (tgtLow == QStringLiteral("ubuntu") || tgtLow == QStringLiteral("linux")) {
+        dataExt = QStringLiteral(".unx");
+        iniSection = QStringLiteral("Linux");
+    } else if (tgtLow == QStringLiteral("mac") || tgtLow == QStringLiteral("macos") || tgtLow == QStringLiteral("osx")) {
+        dataExt = QStringLiteral(".ios");
+        iniSection = QStringLiteral("Mac");
+    }
+    const QString winPath = QDir(outDir).filePath(gameName + dataExt);
     {
         QSaveFile outFile(winPath);
         if (!outFile.open(QIODevice::WriteOnly)) {
@@ -2168,21 +2182,101 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         }
     }
 
-    // Write Windows Runner options.ini alongside .win
+    // Emit GMS 1.4 .yydebug IFF symbol database (WADSaver::method_3 + Class149 exact layout:
+    // SCPT, DBGI, INST, LOCL, STRG) whenever debug mode is enabled so GMDebug.exe can map
+    // VM bytecode offsets back to GML source lines, breakpoints, and local variables.
+    if (options.debugMode) {
+        IffWriter dbgIff(256 * 1024);
+        auto& dbuf = dbgIff.buf();
+        dbgIff.beginForm();
+
+        // 1. SCPT: Raw GML source string per CODE entry
+        dbgIff.beginChunk("SCPT");
+        {
+            const auto ptrs = dbgIff.beginPointerList(static_cast<uint32_t>(codeUnits.size()));
+            for (size_t ci = 0; ci < codeUnits.size(); ++ci) {
+                dbuf.patchOffsetHere(ptrs[ci]);
+                const QByteArray& src = jobs[ci].sourceUtf8;
+                dbgIff.writeStringRef(std::string_view(src.constData(), static_cast<size_t>(src.size())));
+            }
+        }
+
+        // 2. DBGI: (bytecodeOffset, utf16SourceCharOffset) pairs per CODE entry
+        dbgIff.beginChunk("DBGI");
+        {
+            const auto ptrs = dbgIff.beginPointerList(static_cast<uint32_t>(codeUnits.size()));
+            for (size_t ci = 0; ci < codeUnits.size(); ++ci) {
+                dbuf.patchOffsetHere(ptrs[ci]);
+                const auto& di = codeUnits[ci].debugInfo;
+                dbuf.writeI32(static_cast<int32_t>(di.size()));
+                for (int32_t v : di) {
+                    dbuf.writeI32(v);
+                }
+            }
+        }
+
+        // 3. INST: Room instance names corresponding to gml_RoomCC_* creation code entries
+        dbgIff.beginChunk("INST");
+        {
+            const auto ptrs = dbgIff.beginPointerList(static_cast<uint32_t>(instDebugNames.size()));
+            for (size_t i = 0; i < instDebugNames.size(); ++i) {
+                dbuf.patchOffsetHere(ptrs[i]);
+                dbgIff.writeStringRef(instDebugNames[i]);
+            }
+        }
+
+        // 4. LOCL: Local variable slot tables per CODE entry
+        dbgIff.beginChunk("LOCL");
+        {
+            const auto ptrs = dbgIff.beginPointerList(static_cast<uint32_t>(codeUnits.size()));
+            for (size_t ci = 0; ci < codeUnits.size(); ++ci) {
+                dbuf.patchOffsetHere(ptrs[ci]);
+                dbuf.writeI32(static_cast<int32_t>(codeLocals[ci].size()));
+                dbgIff.writeStringRef(codeUnits[ci].name);
+                for (const auto& lp : codeLocals[ci]) {
+                    dbuf.writeI32(lp.localId);
+                    dbgIff.writeStringRef(lp.name);
+                }
+            }
+        }
+
+        // 5. STRG: String pool
+        dbgIff.writeStrgChunk();
+        dbgIff.endForm();
+
+        const QString yydebugPath = QDir(outDir).filePath(gameName + QStringLiteral(".yydebug"));
+        QSaveFile dbgFile(yydebugPath);
+        if (dbgFile.open(QIODevice::WriteOnly)) {
+            dbgFile.write(reinterpret_cast<const char*>(dbuf.data()), static_cast<qint64>(dbuf.size()));
+            dbgFile.commit();
+        }
+    }
+
+    // Write Runner options.ini alongside data package
     {
         const QString iniPath = QDir(outDir).filePath(QStringLiteral("options.ini"));
         QSaveFile iniFile(iniPath);
         if (iniFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            const QString iniContent = QStringLiteral(
-                "[Windows]\n"
-                "CreateTexturesOnDemand=%1\n"
-                "AlternateSyncMethod=%2\n"
-                "VertexBufferMethod=%3\n"
-                "SleepMargin=%4\n")
+            QString iniContent = QStringLiteral(
+                "[%1]\n"
+                "CreateTexturesOnDemand=%2\n"
+                "AlternateSyncMethod=%3\n"
+                "VertexBufferMethod=%4\n"
+                "SleepMargin=%5\n")
+                .arg(iniSection)
                 .arg(parseOptBool(activeCfg, QStringLiteral("option_windows_create_textures_on_demand"), false) ? 1 : 0)
                 .arg(parseOptBool(activeCfg, QStringLiteral("option_windows_alternate_sync_method"), false) ? 1 : 0)
                 .arg(parseOptInt(activeCfg, QStringLiteral("option_windows_vertex_buffer_method2"), 1))
                 .arg(optSleepMargin);
+            if (options.debugMode && iniSection != QStringLiteral("Windows")) {
+                // Linux / macOS GMS 1.4 runners require NewDebugger=True in options.ini
+                // to activate the TCP debug server alongside -debug.
+                iniContent += QStringLiteral(
+                    "Debug=True\n"
+                    "NewDebugger=True\n"
+                    "debugIP=127.0.0.1:%1\n")
+                    .arg(options.debuggerPort);
+            }
             iniFile.write(iniContent.toUtf8());
             iniFile.commit();
         }

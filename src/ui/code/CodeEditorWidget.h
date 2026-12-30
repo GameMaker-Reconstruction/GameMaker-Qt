@@ -54,8 +54,13 @@ public:
     void jumpToLineColumn(int line1Based, int column1Based);
     QString gutterToolTipAt(const QPoint& pos) const;
 
-    // Breakpoint & bookmark helpers
+    // Breakpoint, bookmark, & live debugger execution line helpers
     void toggleBreakpointAtLine(int line1Based);
+    void setBreakpoints(const QSet<int>& lines1Based);
+    const QSet<int>& breakpoints() const { return m_breakpoints; }
+    void setExternalBreakpointHandler(bool externalOnly) { m_externalBreakpointHandler = externalOnly; }
+    void setDebugExecutionLine(int line1Based);
+    void setDebugStackFrameLine(int line1Based);
     void clearAllBreakpoints();
     void clearAllBookmarks();
 
@@ -84,6 +89,7 @@ signals:
     void findShortcutRequested();
     void overwriteModeChanged(bool overwrite);
     void syntaxErrorsChanged(const QVector<GmlSyntaxError>& errors);
+    void breakpointToggled(int line1Based);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -137,6 +143,9 @@ private:
 
     QSet<int> m_breakpoints; // 1-based line numbers
     QHash<int, int> m_bookmarks; // slot 0..9 -> 1-based line
+    bool m_externalBreakpointHandler = false;
+    int m_debugExecLine = -1;  // 1-based active paused execution line (-1 = none)
+    int m_debugStackLine = -1; // 1-based selected call-stack frame line (-1 = none)
 
     QString m_findHighlightQuery;
     bool m_findCaseSensitive = false;

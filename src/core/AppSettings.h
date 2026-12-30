@@ -27,7 +27,7 @@ struct AppSettings {
     bool hideYoYoLogo = false;
     bool noPromptClosingCodeEditor = false;
     bool bigResourceTreeIcons = false;
-    bool enablePopOutWindows = false;
+    bool enablePopOutWindows = true;
     bool cleanTempOnShutdown = false;
     bool openPropertiesOnDuplicate = true;
     bool disableThumbnailGeneration = false;
@@ -96,7 +96,6 @@ struct AppSettings {
 
     // --- Runtime & Built-In Compiler Options (GMS 1.4 and GM 8.x) ---
     QString gmsRunnerPath;
-    QString gmsDebuggerPath;
     QString gmsExtraCompilerArgs;
 
     QString gm8RunnerPath;

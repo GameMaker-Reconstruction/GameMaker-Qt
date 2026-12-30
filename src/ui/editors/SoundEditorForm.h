@@ -6,21 +6,18 @@
 
 #include <memory>
 
-class QAudioOutput;
 class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QMediaPlayer;
 class QRadioButton;
 class QSlider;
-class QTemporaryFile;
 
 namespace gmide {
 
 // ============================================================================
 // Exact 1:1 Sound Properties Editor (TSoundForm: 485x336 GMS / 191x439 GM8)
-// Uses Qt6::Multimedia (QMediaPlayer + QAudioOutput) for native audio playback.
+// Uses bundled miniaudio + libvorbisfile for lightweight zero-FFmpeg playback.
 // ============================================================================
 class SoundEditorForm : public ResourceEditorWindow {
     Q_OBJECT
@@ -82,10 +79,9 @@ private:
     QSlider* m_panSlider = nullptr;
     QCheckBox* m_preloadCheck = nullptr;
 
-    // Playback engine
-    QMediaPlayer* m_player = nullptr;
-    QAudioOutput* m_audioOut = nullptr;
-    std::unique_ptr<QTemporaryFile> m_tempAudioFile;
+    // Streaming in-memory playback engine (miniaudio + libvorbisfile)
+    struct AudioPlaybackSession;
+    std::unique_ptr<AudioPlaybackSession> m_playback;
 };
 
 } // namespace gmide

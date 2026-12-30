@@ -224,11 +224,21 @@ QImage shift(const QImage& srcIn, int dx, int dy, bool wrapH, bool wrapV) {
 }
 
 QImage mirrorHorizontal(const QImage& src) {
-    return src.isNull() ? QImage() : src.flipped(Qt::Horizontal).convertToFormat(QImage::Format_ARGB32);
+    if (src.isNull()) return {};
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    return src.flipped(Qt::Horizontal).convertToFormat(QImage::Format_ARGB32);
+#else
+    return src.mirrored(true, false).convertToFormat(QImage::Format_ARGB32);
+#endif
 }
 
 QImage flipVertical(const QImage& src) {
-    return src.isNull() ? QImage() : src.flipped(Qt::Vertical).convertToFormat(QImage::Format_ARGB32);
+    if (src.isNull()) return {};
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    return src.flipped(Qt::Vertical).convertToFormat(QImage::Format_ARGB32);
+#else
+    return src.mirrored(false, true).convertToFormat(QImage::Format_ARGB32);
+#endif
 }
 
 QImage rotate(const QImage& srcIn, double degrees, bool resizeToFit, bool smooth) {

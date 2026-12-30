@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringConverter>
@@ -19,33 +20,51 @@ namespace gmide {
 namespace {
 
 struct GmsTargetSpec {
-    QString machine;       // /m=...
+    QString machine;            // /m=... ("win", "mac", "ubuntu")
+    QString runtimeSubdir;      // runtime/gms/<subdir> ("windows", "macos", "linux")
+    QString dataExt;            // ".win", ".ios", ".unx"
+    QString standaloneDataName; // "data.win", "game.ios", "game.unx"
     qint64 targetMask = 64;
     bool isYyc = false;
-    bool isDesktopRun = false;
+    bool isHostRunnable = false;
 };
 
 GmsTargetSpec targetSpecForName(const QString& targetName) {
     const QString t = targetName.trimmed().toLower();
-    if (t.contains(QStringLiteral("yyc")) && t.contains(QStringLiteral("windows"))) {
-        return {QStringLiteral("win"), 64, true, true};
-    }
-    if (t.contains(QStringLiteral("mac"))) {
-        return {QStringLiteral("mac"), 2, t.contains(QStringLiteral("yyc")), false};
+#if defined(Q_OS_WIN)
+    constexpr bool kWinHost = true;
+    constexpr bool kMacHost = false;
+    constexpr bool kLinuxHost = false;
+#elif defined(Q_OS_MACOS)
+    constexpr bool kWinHost = false;
+    constexpr bool kMacHost = true;
+    constexpr bool kLinuxHost = false;
+#else
+    constexpr bool kWinHost = false;
+    constexpr bool kMacHost = false;
+    constexpr bool kLinuxHost = true;
+#endif
+    if (t.contains(QStringLiteral("mac")) || t.contains(QStringLiteral("osx"))) {
+        return {QStringLiteral("mac"), QStringLiteral("macos"), QStringLiteral(".ios"),
+                QStringLiteral("game.ios"), 2, false, kMacHost};
     }
     if (t.contains(QStringLiteral("linux")) || t.contains(QStringLiteral("ubuntu"))) {
-        return {QStringLiteral("ubuntu"), 128, t.contains(QStringLiteral("yyc")), false};
+        return {QStringLiteral("ubuntu"), QStringLiteral("linux"), QStringLiteral(".unx"),
+                QStringLiteral("game.unx"), 128, false, kLinuxHost};
     }
-    if (t.contains(QStringLiteral("html5"))) {
-        return {QStringLiteral("html5"), 32, false, false};
+    return {QStringLiteral("win"), QStringLiteral("windows"), QStringLiteral(".win"),
+            QStringLiteral("data.win"), 64, false, kWinHost};
+}
+
+void ensureExecutablePermissions(const QString& filePath) {
+#ifndef Q_OS_WIN
+    QFile f(filePath);
+    if (f.exists()) {
+        f.setPermissions(f.permissions() | QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther);
     }
-    if (t.contains(QStringLiteral("android"))) {
-        return {QStringLiteral("android"), 8, t.contains(QStringLiteral("yyc")), false};
-    }
-    if (t.contains(QStringLiteral("ios"))) {
-        return {QStringLiteral("ios"), 4, t.contains(QStringLiteral("yyc")), false};
-    }
-    return {QStringLiteral("win"), 64, false, true};
+#else
+    Q_UNUSED(filePath);
+#endif
 }
 
 void parseVersionQuad(const QString& ver, int& mv, int& iv, int& rv, int& bv) {
@@ -167,61 +186,56 @@ QString ToolchainRunner::resolveBuiltInCompiler() {
 }
 
 QString ToolchainRunner::resolveGmsRunner(const AppSettings& settings, const QString& compilerPath) {
-    const QString configured = settings.gmsRunnerPath.trimmed();
-    if (!configured.isEmpty() && QFileInfo::exists(configured)) {
-        return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
+    return resolveGmsRunnerForTarget(settings, compilerPath, Gm8ExtensionManager::hostPlatformName());
+}
+
+QString ToolchainRunner::resolveGmsRunnerForTarget(const AppSettings& settings,
+                                                   const QString& compilerPath,
+                                                   const QString& targetPlatformDir) {
+    const QString plat = targetPlatformDir.trimmed().toLower();
+    const bool isHostTarget = (plat == Gm8ExtensionManager::hostPlatformName());
+    if (isHostTarget) {
+        const QString configured = settings.gmsRunnerPath.trimmed();
+        if (!configured.isEmpty() && QFileInfo::exists(configured)) {
+            return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
+        }
     }
+
+    const QString appDir = QCoreApplication::applicationDirPath();
     QStringList searchDirs;
-    searchDirs << Gm8ExtensionManager::ideGmsRuntimeDir();
-    if (!compilerPath.isEmpty()) {
-        searchDirs << QFileInfo(compilerPath).absolutePath();
+    searchDirs << QDir(appDir).filePath(QStringLiteral("runtime/gms/%1").arg(plat));
+    searchDirs << QDir(appDir).filePath(QStringLiteral("../runtime/gms/%1").arg(plat));
+    searchDirs << QDir(QDir::currentPath()).filePath(QStringLiteral("runtime/gms/%1").arg(plat));
+    if (isHostTarget) {
+        searchDirs << Gm8ExtensionManager::ideGmsRuntimeDir();
+        searchDirs << QDir(appDir).filePath(QStringLiteral("runtime/gms"));
+        if (!compilerPath.isEmpty()) {
+            searchDirs << QFileInfo(compilerPath).absolutePath();
+        }
+        searchDirs << appDir;
     }
-    searchDirs << QCoreApplication::applicationDirPath();
-#ifdef Q_OS_WIN
-    const QStringList candidates = {QStringLiteral("Runner.exe")};
-#else
-    const QStringList candidates = {QStringLiteral("Runner"), QStringLiteral("Runner.exe")};
-#endif
+
+    QStringList candidates;
+    if (plat == QStringLiteral("windows")) {
+        candidates = {QStringLiteral("Runner.exe")};
+    } else if (plat == QStringLiteral("macos")) {
+        candidates = {
+            QStringLiteral("YoYoRunner.app/Contents/MacOS/Mac_Runner"),
+            QStringLiteral("YoYo Runner.app/Contents/MacOS/Mac_Runner"),
+            QStringLiteral("Mac_Runner"),
+            QStringLiteral("runner"),
+        };
+    } else {
+        candidates = {QStringLiteral("runner"), QStringLiteral("Runner")};
+    }
+
     for (const QString& dirPath : searchDirs) {
         if (dirPath.isEmpty()) continue;
         const QDir dir(dirPath);
         for (const QString& name : candidates) {
             const QString cand = dir.filePath(name);
             if (QFileInfo::exists(cand)) {
-                return QDir::toNativeSeparators(cand);
-            }
-        }
-    }
-    return {};
-}
-
-QString ToolchainRunner::resolveGmsDebugger(const AppSettings& settings, const QString& compilerPath) {
-    const QString configured = settings.gmsDebuggerPath.trimmed();
-    if (!configured.isEmpty() && QFileInfo::exists(configured)) {
-        return QDir::toNativeSeparators(QFileInfo(configured).absoluteFilePath());
-    }
-    QStringList searchDirs;
-    const QString runner = settings.gmsRunnerPath.trimmed();
-    if (!runner.isEmpty()) {
-        searchDirs << QFileInfo(runner).absolutePath();
-    }
-    searchDirs << Gm8ExtensionManager::ideGmsRuntimeDir();
-    if (!compilerPath.isEmpty()) {
-        searchDirs << QFileInfo(compilerPath).absolutePath();
-    }
-    searchDirs << QCoreApplication::applicationDirPath();
-    const QStringList candidates = {
-        QStringLiteral("GMDebug/GMDebug.exe"),
-        QStringLiteral("GMDebug.exe"),
-        QStringLiteral("GMDebug/GMDebug"),
-    };
-    for (const QString& dirPath : searchDirs) {
-        if (dirPath.isEmpty()) continue;
-        const QDir dir(dirPath);
-        for (const QString& rel : candidates) {
-            const QString cand = dir.filePath(rel);
-            if (QFileInfo::exists(cand)) {
-                return QDir::toNativeSeparators(cand);
+                return QDir::toNativeSeparators(QFileInfo(cand).absoluteFilePath());
             }
         }
     }
@@ -382,9 +396,9 @@ void applyExtraCompilerArgs(const QString& rawExtra, compiler::CompileOptions& o
 } // namespace
 
 void ToolchainRunner::startGmsBuild() {
+    const GmsTargetSpec spec = targetSpecForName(m_activeRequest.targetName);
     m_resolvedCompiler = resolveBuiltInCompiler();
-    m_resolvedRunner = resolveGmsRunner(m_activeRequest.settings, m_resolvedCompiler);
-    m_resolvedDebugger = resolveGmsDebugger(m_activeRequest.settings, m_resolvedCompiler);
+    m_resolvedRunner = resolveGmsRunnerForTarget(m_activeRequest.settings, m_resolvedCompiler, spec.runtimeSubdir);
 
     const QString gameName = sanitizeGameName(m_activeRequest.projectName);
     const QString baseTemp = m_activeRequest.settings.tempDirectory.isEmpty()
@@ -402,7 +416,6 @@ void ToolchainRunner::startGmsBuild() {
     QDir().mkpath(m_buildCacheDir);
     QDir().mkpath(m_buildOutputDir);
 
-    const GmsTargetSpec spec = targetSpecForName(m_activeRequest.targetName);
     const QString cfgName = m_activeRequest.configName.isEmpty() ? QStringLiteral("Default") : m_activeRequest.configName;
     int mv = 1, iv = 0, rv = 0, bv = 0;
     parseVersionQuad(m_activeRequest.versionString, mv, iv, rv, bv);
@@ -601,6 +614,7 @@ void ToolchainRunner::onInProcessCompileFinished(quint64 generation, const compi
         }
 
         if (builtExeExists) {
+#ifdef Q_OS_WIN
             const QString execProgram = m_buildOutputDir;
             const QStringList runArgs;
             if (m_activeRequest.settings.showCommandsInCompile) {
@@ -634,6 +648,15 @@ void ToolchainRunner::onInProcessCompileFinished(quint64 generation, const compi
             connect(m_runnerProc, &QProcess::errorOccurred, this, &ToolchainRunner::onRunnerError);
             m_runnerProc->start();
             return;
+#else
+            emit outputLine(tr("Compiled GM 8.x Windows executable: %1")
+                                .arg(QDir::toNativeSeparators(m_buildOutputDir)));
+            emit outputLine(tr("Note: Direct execution of GM 8.x Win32 executables is only supported on Windows. "
+                               "Use File -> Create Application to export the .exe."));
+            emit statusChanged(tr("Compile Succeeded"));
+            finishSession(true, 0, tr("GM 8.x Windows executable compiled."));
+            return;
+#endif
         }
         emit outputLine(tr("GM 8.x build completed successfully."));
         emit statusChanged(tr("Done"));
@@ -651,17 +674,21 @@ void ToolchainRunner::onInProcessCompileFinished(quint64 generation, const compi
 
 void ToolchainRunner::launchGmsRunner() {
     const GmsTargetSpec spec = targetSpecForName(m_activeRequest.targetName);
-    if (!spec.isDesktopRun) {
+    if (!spec.isHostRunnable) {
         emit outputLine(tr("Compiled assets for target '%1' in: %2")
                             .arg(m_activeRequest.targetName, QDir::toNativeSeparators(m_buildOutputDir)));
+        emit outputLine(tr("Note: Direct execution for '%1' is only supported on native %1 hosts. "
+                           "Use File -> Create Application to export.")
+                            .arg(m_activeRequest.targetName));
         emit statusChanged(tr("Compile Succeeded"));
         finishSession(true, 0, tr("Compiled assets for %1.").arg(m_activeRequest.targetName));
         return;
     }
 
     if (m_resolvedRunner.isEmpty() || !QFileInfo::exists(m_resolvedRunner)) {
-        const QString msg = tr("GMS Runner executable (Runner.exe) was not found. "
-                               "Configure it under File -> Preferences -> Runtime.");
+        const QString msg = tr("GMS Runner executable for '%1' was not found. "
+                               "Configure it under File -> Preferences -> Runtime.")
+                                .arg(m_activeRequest.targetName);
         emit outputLine(msg);
         emit statusChanged(tr("Runner Missing"));
         emit toolchainMissing(ProjectDialect::GMS14, msg);
@@ -670,60 +697,113 @@ void ToolchainRunner::launchGmsRunner() {
     }
 
     const QString gameName = sanitizeGameName(m_activeRequest.projectName);
-    QString winFile = QDir(m_buildOutputDir).filePath(gameName + QStringLiteral(".win"));
-    if (!QFileInfo::exists(winFile)) {
-        const QString dataWin = QDir(m_buildOutputDir).filePath(QStringLiteral("data.win"));
-        if (QFileInfo::exists(dataWin)) {
-            winFile = dataWin;
+    QString dataFile = QDir(m_buildOutputDir).filePath(gameName + spec.dataExt);
+    if (!QFileInfo::exists(dataFile)) {
+        const QString stdFile = QDir(m_buildOutputDir).filePath(spec.standaloneDataName);
+        if (QFileInfo::exists(stdFile)) {
+            dataFile = stdFile;
         } else {
-            const QStringList wins = QDir(m_buildOutputDir).entryList({QStringLiteral("*.win")}, QDir::Files);
-            if (!wins.isEmpty()) {
-                winFile = QDir(m_buildOutputDir).filePath(wins.first());
+            const QStringList matches = QDir(m_buildOutputDir).entryList(
+                {QStringLiteral("*") + spec.dataExt, QStringLiteral("*.win"), QStringLiteral("*.unx"), QStringLiteral("*.ios")},
+                QDir::Files);
+            if (!matches.isEmpty()) {
+                dataFile = QDir(m_buildOutputDir).filePath(matches.first());
             }
         }
     }
 
-    if (!QFileInfo::exists(winFile)) {
-        const QString msg = tr("Compile succeeded, but no .win game data file was found in: %1")
-                                .arg(QDir::toNativeSeparators(m_buildOutputDir));
+    if (!QFileInfo::exists(dataFile)) {
+        const QString msg = tr("Compile succeeded, but no %1 game data file was found in: %2")
+                                .arg(spec.dataExt, QDir::toNativeSeparators(m_buildOutputDir));
         emit outputLine(msg);
         emit statusChanged(tr("Build Failed"));
         finishSession(false, -1, msg);
         return;
     }
 
-    QStringList runArgs;
-    runArgs << QStringLiteral("-game") << QDir::toNativeSeparators(winFile);
-    if (m_activeRequest.mode == BuildMode::Debug) {
-        runArgs << QStringLiteral("-debug");
-    }
+    ensureExecutablePermissions(m_resolvedRunner);
 
-    if (m_activeRequest.mode == BuildMode::Debug) {
-        if (!m_resolvedDebugger.isEmpty() && QFileInfo::exists(m_resolvedDebugger)) {
-            QStringList dbgArgs;
-            dbgArgs << QStringLiteral("-d=%1").arg(QDir::toNativeSeparators(m_buildOutputDir))
-                    << QStringLiteral("-p=%1").arg(qBound(1024, m_activeRequest.settings.debuggerPort, 65535));
-            if (m_activeRequest.settings.showCommandsInCompile) {
-                emit outputLine(formatCommandLine(m_resolvedDebugger, dbgArgs));
+    const int dbgPort = qBound(1024, m_activeRequest.settings.debuggerPort, 65535);
+    QString runProgram = m_resolvedRunner;
+    QString runWorkDir = m_buildOutputDir;
+    QStringList runArgs;
+    QProcessEnvironment runEnv = QProcessEnvironment::systemEnvironment();
+
+    if (spec.machine == QStringLiteral("ubuntu")) {
+        // YoYo Games Linux Runner V1.3 ignores external -game paths and always loads
+        // <exeDir>/assets/game.unx and <exeDir>/assets/options.ini relative to /proc/self/exe.
+        const QString runDir = QDir(m_buildTempDir).filePath(QStringLiteral("run"));
+        const QString assetsDir = QDir(runDir).filePath(QStringLiteral("assets"));
+        QDir(assetsDir).removeRecursively();
+        QDir().mkpath(assetsDir);
+
+        QString copyErr;
+        if (!copyDirectoryContents(m_buildOutputDir, assetsDir, &copyErr)) {
+            const QString msg = tr("Failed to stage Linux runner assets: %1").arg(copyErr);
+            emit outputLine(msg);
+            emit statusChanged(tr("Run Failed"));
+            finishSession(false, -1, msg);
+            return;
+        }
+
+        const QString stagedData = QDir(assetsDir).filePath(QFileInfo(dataFile).fileName());
+        const QString stdUnx = QDir(assetsDir).filePath(spec.standaloneDataName);
+        if (QFileInfo::exists(stagedData) && stagedData != stdUnx) {
+            if (QFile::exists(stdUnx)) QFile::remove(stdUnx);
+            QFile::rename(stagedData, stdUnx);
+        }
+
+        const QString stagedRunner = QDir(runDir).filePath(QStringLiteral("runner"));
+        const QFileInfo srcRunnerInfo(m_resolvedRunner);
+        const QFileInfo dstRunnerInfo(stagedRunner);
+        const bool needCopyRunner = !dstRunnerInfo.exists() ||
+                                    dstRunnerInfo.size() != srcRunnerInfo.size() ||
+                                    dstRunnerInfo.lastModified() < srcRunnerInfo.lastModified();
+        if (needCopyRunner) {
+            if (QFile::exists(stagedRunner)) QFile::remove(stagedRunner);
+            if (!QFile::copy(m_resolvedRunner, stagedRunner)) {
+                const QString msg = tr("Failed to stage Linux runner binary to: %1")
+                                        .arg(QDir::toNativeSeparators(stagedRunner));
+                emit outputLine(msg);
+                emit statusChanged(tr("Run Failed"));
+                finishSession(false, -1, msg);
+                return;
             }
-            m_debuggerProc = new QProcess(this);
-            m_debuggerProc->setWorkingDirectory(QFileInfo(m_resolvedDebugger).absolutePath());
-            m_debuggerProc->start(m_resolvedDebugger, dbgArgs);
-        } else {
-            emit outputLine(tr("Note: GMS Debugger (GMDebug) not configured; launching Runner in debug output mode."));
+        }
+        ensureExecutablePermissions(stagedRunner);
+
+        // Prepend bundled Linux compatibility libraries (e.g. libssl.so.1.0.0 / libcrypto.so.1.0.0)
+        // when present beside the runner executable.
+        const QString runnerLibDir = QDir(srcRunnerInfo.absolutePath()).filePath(QStringLiteral("lib"));
+        if (QDir(runnerLibDir).exists()) {
+            const QString existingLd = runEnv.value(QStringLiteral("LD_LIBRARY_PATH"));
+            runEnv.insert(QStringLiteral("LD_LIBRARY_PATH"),
+                          existingLd.isEmpty() ? runnerLibDir : (runnerLibDir + QLatin1Char(':') + existingLd));
+        }
+
+        runProgram = stagedRunner;
+        runWorkDir = runDir;
+        if (m_activeRequest.mode == BuildMode::Debug) {
+            runArgs << QStringLiteral("-debug");
+        }
+    } else {
+        runArgs << QStringLiteral("-game") << QDir::toNativeSeparators(dataFile);
+        if (m_activeRequest.mode == BuildMode::Debug) {
+            runArgs << QStringLiteral("-debug");
         }
     }
 
     if (m_activeRequest.settings.showCommandsInCompile) {
-        emit outputLine(formatCommandLine(m_resolvedRunner, runArgs));
+        emit outputLine(formatCommandLine(runProgram, runArgs));
     }
 
     m_stage = Stage::Running;
     emit statusChanged(m_activeRequest.mode == BuildMode::Debug ? tr("Debugging...") : tr("Running..."));
 
     m_runnerProc = new QProcess(this);
-    m_runnerProc->setWorkingDirectory(m_buildOutputDir);
-    m_runnerProc->setProgram(m_resolvedRunner);
+    m_runnerProc->setProcessEnvironment(runEnv);
+    m_runnerProc->setWorkingDirectory(runWorkDir);
+    m_runnerProc->setProgram(runProgram);
     m_runnerProc->setArguments(runArgs);
 
     connect(m_runnerProc, &QProcess::readyReadStandardOutput, this, [this]() {
@@ -736,6 +816,21 @@ void ToolchainRunner::launchGmsRunner() {
     connect(m_runnerProc, &QProcess::errorOccurred, this, &ToolchainRunner::onRunnerError);
 
     m_runnerProc->start();
+
+    if (m_activeRequest.mode == BuildMode::Debug) {
+        // Locate <gameName>.yydebug generated alongside data file
+        QString yydebugFile = QFileInfo(dataFile).dir().filePath(
+            QFileInfo(dataFile).completeBaseName() + QStringLiteral(".yydebug"));
+        if (!QFileInfo::exists(yydebugFile)) {
+            const QStringList dbgs = QDir(m_buildOutputDir).entryList({QStringLiteral("*.yydebug")}, QDir::Files);
+            if (!dbgs.isEmpty()) {
+                yydebugFile = QDir(m_buildOutputDir).filePath(dbgs.first());
+            }
+        }
+
+        emit outputLine(tr("Attaching built-in GameMaker: Studio Debugger on 127.0.0.1:%1...").arg(dbgPort));
+        emit debugSessionReady(QStringLiteral("127.0.0.1"), dbgPort, yydebugFile, gameName);
+    }
 }
 
 void ToolchainRunner::packageGmsExecutable() {
@@ -747,61 +842,181 @@ void ToolchainRunner::packageGmsExecutable() {
         return;
     }
 
+    const GmsTargetSpec spec = targetSpecForName(m_activeRequest.targetName);
+    const QString gameName = sanitizeGameName(m_activeRequest.projectName);
     const QFileInfo destInfo(destPath);
-    const bool wantsExe = destInfo.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) == 0;
-    const QString targetDir = wantsExe ? destInfo.absolutePath() : destPath;
-    QDir().mkpath(targetDir);
 
-    QString copyErr;
-    if (!copyDirectoryContents(m_buildOutputDir, targetDir, &copyErr)) {
-        emit outputLine(tr("Error copying build artifacts: %1").arg(copyErr));
-        emit statusChanged(tr("Export Failed"));
-        finishSession(false, -1, copyErr);
-        return;
-    }
-
-    if (wantsExe) {
-        if (m_resolvedRunner.isEmpty() || !QFileInfo::exists(m_resolvedRunner)) {
-            const QString msg = tr("Cannot create executable: Runner.exe not configured.");
-            emit outputLine(msg);
-            emit statusChanged(tr("Export Failed"));
-            finishSession(false, -1, msg);
-            return;
-        }
-        if (QFile::exists(destPath)) {
-            QFile::remove(destPath);
-        }
-        if (!QFile::copy(m_resolvedRunner, destPath)) {
-            const QString msg = tr("Failed to copy Runner executable to: %1").arg(QDir::toNativeSeparators(destPath));
-            emit outputLine(msg);
-            emit statusChanged(tr("Export Failed"));
-            finishSession(false, -1, msg);
-            return;
-        }
-        // Standard GMS 1.4 standalone Windows layout expects data.win next to <Game>.exe
-        const QString gameName = sanitizeGameName(m_activeRequest.projectName);
-        const QString namedWin = QDir(targetDir).filePath(gameName + QStringLiteral(".win"));
-        const QString dataWin = QDir(targetDir).filePath(QStringLiteral("data.win"));
-        if (QFileInfo::exists(namedWin) && namedWin != dataWin) {
-            if (QFile::exists(dataWin)) QFile::remove(dataWin);
-            QFile::rename(namedWin, dataWin);
-        } else if (!QFileInfo::exists(dataWin)) {
-            const QStringList wins = QDir(targetDir).entryList({QStringLiteral("*.win")}, QDir::Files);
-            if (!wins.isEmpty()) {
-                QFile::rename(QDir(targetDir).filePath(wins.first()), dataWin);
+    auto normalizeDataFile = [&](const QString& dirPath) -> bool {
+        const QString named = QDir(dirPath).filePath(gameName + spec.dataExt);
+        const QString stdFile = QDir(dirPath).filePath(spec.standaloneDataName);
+        if (QFileInfo::exists(named) && named != stdFile) {
+            if (QFile::exists(stdFile)) QFile::remove(stdFile);
+            QFile::rename(named, stdFile);
+        } else if (!QFileInfo::exists(stdFile)) {
+            const QStringList found = QDir(dirPath).entryList({QStringLiteral("*") + spec.dataExt}, QDir::Files);
+            if (!found.isEmpty()) {
+                QFile::rename(QDir(dirPath).filePath(found.first()), stdFile);
             }
         }
-        if (!QFileInfo::exists(dataWin)) {
-            const QString msg = tr("Compiler succeeded, but no .win data package was produced in: %1")
-                                    .arg(QDir::toNativeSeparators(targetDir));
+        return QFileInfo::exists(stdFile);
+    };
+
+    // --- 1. Windows target export (.exe + data.win + d3dx9_43.dll) ---
+    if (spec.machine == QStringLiteral("win")) {
+        const bool wantsExe = destInfo.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) == 0;
+        const QString targetDir = wantsExe ? destInfo.absolutePath() : destPath;
+        QDir().mkpath(targetDir);
+
+        QString copyErr;
+        if (!copyDirectoryContents(m_buildOutputDir, targetDir, &copyErr)) {
+            emit outputLine(tr("Error copying build artifacts: %1").arg(copyErr));
+            emit statusChanged(tr("Export Failed"));
+            finishSession(false, -1, copyErr);
+            return;
+        }
+
+        if (wantsExe) {
+            if (m_resolvedRunner.isEmpty() || !QFileInfo::exists(m_resolvedRunner)) {
+                const QString msg = tr("Cannot create Windows executable: Runner.exe not found in runtime/gms/windows/.");
+                emit outputLine(msg);
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, msg);
+                return;
+            }
+            if (QFile::exists(destPath)) QFile::remove(destPath);
+            if (!QFile::copy(m_resolvedRunner, destPath)) {
+                const QString msg = tr("Failed to copy Runner executable to: %1").arg(QDir::toNativeSeparators(destPath));
+                emit outputLine(msg);
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, msg);
+                return;
+            }
+            const QString d3dxSrc = QDir(QFileInfo(m_resolvedRunner).absolutePath()).filePath(QStringLiteral("d3dx9_43.dll"));
+            const QString d3dxDst = QDir(targetDir).filePath(QStringLiteral("d3dx9_43.dll"));
+            if (QFileInfo::exists(d3dxSrc) && !QFileInfo::exists(d3dxDst)) {
+                QFile::copy(d3dxSrc, d3dxDst);
+            }
+            if (!normalizeDataFile(targetDir)) {
+                const QString msg = tr("Compiler succeeded, but no .win data package was produced in: %1")
+                                        .arg(QDir::toNativeSeparators(targetDir));
+                emit outputLine(msg);
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, msg);
+                return;
+            }
+            emit outputLine(tr("Created Windows executable package: %1").arg(QDir::toNativeSeparators(destPath)));
+        } else {
+            emit outputLine(tr("Exported build folder: %1").arg(QDir::toNativeSeparators(targetDir)));
+        }
+    }
+    // --- 2. Ubuntu (Linux) target export (<gameName> ELF + assets/game.unx) ---
+    else if (spec.machine == QStringLiteral("ubuntu")) {
+        const QString targetDir = destPath;
+        const QString assetsDir = QDir(targetDir).filePath(QStringLiteral("assets"));
+        QDir().mkpath(assetsDir);
+
+        QString copyErr;
+        if (!copyDirectoryContents(m_buildOutputDir, assetsDir, &copyErr)) {
+            emit outputLine(tr("Error copying Linux assets: %1").arg(copyErr));
+            emit statusChanged(tr("Export Failed"));
+            finishSession(false, -1, copyErr);
+            return;
+        }
+        if (!normalizeDataFile(assetsDir)) {
+            const QString msg = tr("Compiler succeeded, but no .unx data package was produced in: %1")
+                                    .arg(QDir::toNativeSeparators(assetsDir));
             emit outputLine(msg);
             emit statusChanged(tr("Export Failed"));
             finishSession(false, -1, msg);
             return;
         }
-        emit outputLine(tr("Created executable package: %1").arg(QDir::toNativeSeparators(destPath)));
-    } else {
-        emit outputLine(tr("Exported build folder: %1").arg(QDir::toNativeSeparators(targetDir)));
+        if (!m_resolvedRunner.isEmpty() && QFileInfo::exists(m_resolvedRunner)) {
+            const QString runnerDst = QDir(targetDir).filePath(gameName);
+            if (QFile::exists(runnerDst)) QFile::remove(runnerDst);
+            if (!QFile::copy(m_resolvedRunner, runnerDst)) {
+                const QString msg = tr("Failed to copy Linux runner to: %1").arg(QDir::toNativeSeparators(runnerDst));
+                emit outputLine(msg);
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, msg);
+                return;
+            }
+            ensureExecutablePermissions(runnerDst);
+            const QString runnerLibSrc = QDir(QFileInfo(m_resolvedRunner).absolutePath()).filePath(QStringLiteral("lib"));
+            bool copiedLib = false;
+            if (QDir(runnerLibSrc).exists()) {
+                copiedLib = copyDirectoryContents(runnerLibSrc, QDir(targetDir).filePath(QStringLiteral("lib")), nullptr);
+            }
+            if (copiedLib) {
+                emit outputLine(tr("Created Linux package: %1 (with assets/game.unx and lib/; launch via LD_LIBRARY_PATH=./lib ./%2)")
+                                    .arg(QDir::toNativeSeparators(runnerDst), gameName));
+            } else {
+                emit outputLine(tr("Created Linux package: %1 (with assets/game.unx)")
+                                    .arg(QDir::toNativeSeparators(runnerDst)));
+            }
+        } else {
+            emit outputLine(tr("Exported Linux assets to %1 (Linux runner not found in runtime/gms/linux/).")
+                                .arg(QDir::toNativeSeparators(assetsDir)));
+        }
+    }
+    // --- 3. Mac OS X target export (<gameName>.app bundle + Contents/Resources/game.ios) ---
+    else if (spec.machine == QStringLiteral("mac")) {
+        QString appDst = destPath;
+        if (!appDst.endsWith(QStringLiteral(".app"), Qt::CaseInsensitive)) {
+            appDst = QDir(destPath).filePath(gameName + QStringLiteral(".app"));
+        }
+
+        // Locate YoYoRunner.app template directory from m_resolvedRunner (.../YoYoRunner.app/Contents/MacOS/Mac_Runner)
+        QString templateAppDir;
+        if (!m_resolvedRunner.isEmpty()) {
+            QDir d(QFileInfo(m_resolvedRunner).absolutePath());
+            for (int up = 0; up < 3; ++up) {
+                if (d.dirName().endsWith(QStringLiteral(".app"), Qt::CaseInsensitive)) {
+                    templateAppDir = d.absolutePath();
+                    break;
+                }
+                if (!d.cdUp()) break;
+            }
+        }
+
+        QString copyErr;
+        if (!templateAppDir.isEmpty() && QDir(templateAppDir).exists()) {
+            QDir().mkpath(appDst);
+            if (!copyDirectoryContents(templateAppDir, appDst, &copyErr)) {
+                emit outputLine(tr("Error copying macOS runner bundle: %1").arg(copyErr));
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, copyErr);
+                return;
+            }
+            const QString resDir = QDir(appDst).filePath(QStringLiteral("Contents/Resources"));
+            QDir().mkpath(resDir);
+            if (!copyDirectoryContents(m_buildOutputDir, resDir, &copyErr)) {
+                emit outputLine(tr("Error copying macOS game assets: %1").arg(copyErr));
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, copyErr);
+                return;
+            }
+            if (!normalizeDataFile(resDir)) {
+                const QString msg = tr("Compiler succeeded, but no .ios data package was produced in: %1")
+                                        .arg(QDir::toNativeSeparators(resDir));
+                emit outputLine(msg);
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, msg);
+                return;
+            }
+            ensureExecutablePermissions(QDir(appDst).filePath(QStringLiteral("Contents/MacOS/Mac_Runner")));
+            emit outputLine(tr("Created macOS application bundle: %1").arg(QDir::toNativeSeparators(appDst)));
+        } else {
+            QDir().mkpath(destPath);
+            if (!copyDirectoryContents(m_buildOutputDir, destPath, &copyErr)) {
+                emit outputLine(tr("Error copying macOS game assets: %1").arg(copyErr));
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, copyErr);
+                return;
+            }
+            normalizeDataFile(destPath);
+            emit outputLine(tr("Exported macOS assets to %1 (YoYoRunner.app not found in runtime/gms/macos/).")
+                                .arg(QDir::toNativeSeparators(destPath)));
+        }
     }
 
     emit statusChanged(tr("Build Succeeded"));
@@ -816,10 +1031,8 @@ void ToolchainRunner::onRunnerFinished(int exitCode, QProcess::ExitStatus /*exit
         m_runnerProc->deleteLater();
         m_runnerProc = nullptr;
     }
-    if (m_debuggerProc) {
-        terminateProcessTree(m_debuggerProc);
-        m_debuggerProc->deleteLater();
-        m_debuggerProc = nullptr;
+    if (m_activeRequest.mode == BuildMode::Debug) {
+        emit debugSessionEnded();
     }
 
     if (m_stopping) {
@@ -848,7 +1061,7 @@ void ToolchainRunner::onRunnerError(QProcess::ProcessError error) {
 }
 
 void ToolchainRunner::stop() {
-    if (!isBusy() && !m_runnerProc && !m_debuggerProc) {
+    if (!isBusy() && !m_runnerProc) {
         return;
     }
     m_stopping = true;
@@ -869,7 +1082,9 @@ void ToolchainRunner::stop() {
     };
 
     stopAndRelease(m_runnerProc);
-    stopAndRelease(m_debuggerProc);
+    if (m_activeRequest.mode == BuildMode::Debug) {
+        emit debugSessionEnded();
+    }
 
     flushRemainingBuffers();
     emit statusChanged(tr("Stopped"));

@@ -70,17 +70,18 @@ struct Gm8ExtensionSymbols {
 };
 
 // ============================================================================
-// Self-contained portable GM 8.x runtime & extension repository manager.
+// Self-contained portable runtime & GM 8.x extension repository manager.
 // All IDE-managed assets live alongside the executable:
-//   <AppDir>/extensions/   (.ged + .dat + optional help/.lib files)
-//   <AppDir>/runtime/gm8/  (rundata + dxdata)
-//   <AppDir>/runtime/gms/  (Runner.exe + optional GMDebug)
+//   <AppDir>/extensions/              (.ged + .dat + optional help/.lib files)
+//   <AppDir>/runtime/gm8/windows/     (rundata + dxdata)
+//   <AppDir>/runtime/gms/<platform>/  (Runner.exe / runner / Mac-YoYoRunner)
 // ============================================================================
 class Gm8ExtensionManager {
 public:
+    static QString hostPlatformName(); // "windows", "linux", or "macos"
     static QString ideExtensionsDir();
     static QString ideGm8RuntimeDir();
-    static QString ideGmsRuntimeDir();
+    static QString ideGmsRuntimeDir(const QString& platform = {});
 
     // Ordered, deduplicated extension search paths:
     //   1. <projectDir>/extensions (project-local, if projectFilePath is non-empty)

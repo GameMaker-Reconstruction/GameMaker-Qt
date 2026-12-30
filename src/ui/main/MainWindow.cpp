@@ -31,6 +31,7 @@
 #include "ui/editors/TimelineEditorForm.h"
 #include "ui/editors/TriggerEditorDialog.h"
 #include "ui/main/CompileForm.h"
+#include "ui/debugger/GmsDebuggerWindow.h"
 #include "ui/main/WorkspaceWindowManager.h"
 
 #include <QApplication>
@@ -110,6 +111,21 @@ MainWindow::MainWindow(const AppSettings& settings, QWidget* parent)
             onPreferences(5);
         }
     });
+    connect(m_toolchain, &ToolchainRunner::debugSessionReady, this,
+            [this](const QString& host, int port, const QString& yydebugPath, const QString& projectName) {
+                if (!m_debuggerWindow) {
+                    m_debuggerWindow = new GmsDebuggerWindow(m_settings, nullptr);
+                    m_debuggerWindow->setWindowIcon(SkinManager::instance().appIcon());
+                    connect(m_debuggerWindow, &GmsDebuggerWindow::stopTargetRequested,
+                            this, &MainWindow::onStopGame);
+                }
+                m_debuggerWindow->startSession(host, port, yydebugPath, projectName);
+            });
+    connect(m_toolchain, &ToolchainRunner::debugSessionEnded, this, [this]() {
+        if (m_debuggerWindow) {
+            m_debuggerWindow->detachSession();
+        }
+    });
     updateToolchainActionStates();
 
     m_borderCtrl = new VclWindowBorderController(this, m_titleBar, true, this);
@@ -117,6 +133,9 @@ MainWindow::MainWindow(const AppSettings& settings, QWidget* parent)
 
     applySettings(m_settings);
     bindProjectToUi();
+    if (m_debuggerWindow) {
+        m_debuggerWindow->updateSettings(m_settings);
+    }
     refreshRecentProjectsMenu();
     refreshAllIcons();
 
@@ -134,6 +153,11 @@ MainWindow::MainWindow(const AppSettings& settings, QWidget* parent)
 
 MainWindow::~MainWindow() {
     m_destroying = true;
+    if (m_debuggerWindow) {
+        m_debuggerWindow->detachSession();
+        delete m_debuggerWindow;
+        m_debuggerWindow = nullptr;
+    }
     if (m_toolchain) {
         m_toolchain->stop();
     }
@@ -408,6 +432,7 @@ void MainWindow::buildMenus() {
 
     m_titleBar = new VclTitleBar(this, VclTitleBar::AllButtons, false, headerHost);
     m_menuBar = new QMenuBar(headerHost);
+    m_menuBar->setNativeMenuBar(false);
     headerLay->addWidget(m_titleBar, 0);
     headerLay->addWidget(m_menuBar, 0);
     setMenuWidget(headerHost);
@@ -572,15 +597,19 @@ void MainWindow::buildMenus() {
     scriptsMenu->addAction(tr("Check &Resource Names"));
     scriptsMenu->addAction(tr("Check &All Scripts"), this, &MainWindow::onCheckAllScripts);
     scriptsMenu->addSeparator();
-    scriptsMenu->addAction(tr("Clear All Breakpoints"));
+    scriptsMenu->addAction(tr("Clear All Breakpoints"), this, [this]() {
+        if (m_debuggerWindow) {
+            m_debuggerWindow->clearAllBreakpoints();
+        }
+    });
     scriptsMenu->addAction(tr("Clear All Bookmarks"));
 
     // --- Run menu ---
     QMenu* runMenu = m_menuBar->addMenu(tr("R&un"));
     m_actRun = runMenu->addAction(tr("&Run normally"), QKeySequence(Qt::Key_F5), this, [this]() { onRunGame(false); });
-    m_actRun->setShortcutContext(Qt::ApplicationShortcut);
+    m_actRun->setShortcutContext(Qt::WindowShortcut);
     m_actDebug = runMenu->addAction(tr("Run in &Debug mode"), QKeySequence(Qt::Key_F6), this, [this]() { onRunGame(true); });
-    m_actDebug->setShortcutContext(Qt::ApplicationShortcut);
+    m_actDebug->setShortcutContext(Qt::WindowShortcut);
     m_actStop = runMenu->addAction(tr("&Stop"), this, &MainWindow::onStopGame);
     m_actClean = runMenu->addAction(tr("&Clean build"), QKeySequence(Qt::Key_F7), this, &MainWindow::onCleanBuild);
     runMenu->addSeparator();
@@ -648,13 +677,16 @@ void MainWindow::buildToolbar() {
     m_targetCombo->setFixedSize(157, 21);
     m_targetCombo->addItems({
         QStringLiteral("Windows"),
-        QStringLiteral("Windows (YYC)"),
         QStringLiteral("Mac OS X"),
         QStringLiteral("Ubuntu (Linux)"),
-        QStringLiteral("HTML5"),
-        QStringLiteral("Android"),
-        QStringLiteral("iOS"),
     });
+#if defined(Q_OS_MACOS)
+    m_targetCombo->setCurrentText(QStringLiteral("Mac OS X"));
+#elif defined(Q_OS_UNIX)
+    m_targetCombo->setCurrentText(QStringLiteral("Ubuntu (Linux)"));
+#else
+    m_targetCombo->setCurrentText(QStringLiteral("Windows"));
+#endif
     targetLay->addWidget(m_targetCombo);
 
     targetLay->addWidget(makeTbSep(targetHost));
@@ -761,6 +793,9 @@ void MainWindow::applySettings(const AppSettings& settings) {
             }
         }
     }
+    if (m_debuggerWindow) {
+        m_debuggerWindow->updateSettings(m_settings);
+    }
     refreshRecentProjectsMenu();
 }
 
@@ -784,7 +819,10 @@ void MainWindow::refreshRecentProjectsMenu() {
     connect(clearAct, &QAction::triggered, this, [this]() {
         m_settings.recentProjects.clear();
         m_settings.save();
-        refreshRecentProjectsMenu();
+        if (m_debuggerWindow) {
+        m_debuggerWindow->updateSettings(m_settings);
+    }
+    refreshRecentProjectsMenu();
     });
 }
 
@@ -796,6 +834,9 @@ void MainWindow::recordRecentProject(const QString& path) {
         m_settings.recentProjects.removeLast();
     }
     m_settings.save();
+    if (m_debuggerWindow) {
+        m_debuggerWindow->updateSettings(m_settings);
+    }
     refreshRecentProjectsMenu();
 }
 
@@ -1144,7 +1185,14 @@ void MainWindow::onRunGame(bool debugMode) {
     req.mode = debugMode ? BuildMode::Debug : BuildMode::Run;
     req.projectPath = m_project.filePath;
     req.projectName = m_project.projectName;
-    req.targetName = m_targetCombo ? m_targetCombo->currentText() : QStringLiteral("Windows");
+#if defined(Q_OS_MACOS)
+    const QString defaultTarget = QStringLiteral("Mac OS X");
+#elif defined(Q_OS_UNIX)
+    const QString defaultTarget = QStringLiteral("Ubuntu (Linux)");
+#else
+    const QString defaultTarget = QStringLiteral("Windows");
+#endif
+    req.targetName = m_targetCombo ? m_targetCombo->currentText() : defaultTarget;
     req.configName = m_project.activeConfigName.isEmpty() ? QStringLiteral("Default") : m_project.activeConfigName;
     req.settings = m_settings;
     req.projectSnapshot = buildProjectSnapshotForCompile();
@@ -1232,7 +1280,14 @@ void MainWindow::onCreateExecutable() {
     }
 
     const QString safeName = ToolchainRunner::sanitizeGameName(m_project.projectName);
-    const QString targetName = m_targetCombo ? m_targetCombo->currentText() : QStringLiteral("Windows");
+#if defined(Q_OS_MACOS)
+    const QString defaultTarget = QStringLiteral("Mac OS X");
+#elif defined(Q_OS_UNIX)
+    const QString defaultTarget = QStringLiteral("Ubuntu (Linux)");
+#else
+    const QString defaultTarget = QStringLiteral("Windows");
+#endif
+    const QString targetName = m_targetCombo ? m_targetCombo->currentText() : defaultTarget;
     const bool isWindowsTarget = (m_project.dialect != ProjectDialect::GMS14) ||
                                  targetName.contains(QStringLiteral("Windows"), Qt::CaseInsensitive);
 
@@ -3100,6 +3155,9 @@ void MainWindow::onSkinChanged() {
     }
     m_compileForm->applyCurrentSkin();
     m_workspace->refreshSkinForSubWindows();
+    if (m_debuggerWindow) {
+        m_debuggerWindow->refreshTheme();
+    }
     refreshAllIcons();
 }
 
@@ -3117,6 +3175,10 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         return;
     }
 
+    if (m_debuggerWindow) {
+        m_debuggerWindow->detachSession();
+        m_debuggerWindow->close();
+    }
     if (m_toolchain && m_toolchain->isBusy()) {
         m_toolchain->stop();
     }

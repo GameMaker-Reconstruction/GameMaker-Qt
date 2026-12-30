@@ -1380,12 +1380,34 @@ QString CodeEditorWidget::gutterToolTipAt(const QPoint& pos) const {
 }
 
 void CodeEditorWidget::toggleBreakpointAtLine(int line1Based) {
+    if (m_externalBreakpointHandler) {
+        emit breakpointToggled(line1Based);
+        return;
+    }
     if (m_breakpoints.contains(line1Based)) {
         m_breakpoints.remove(line1Based);
     } else {
         m_breakpoints.insert(line1Based);
     }
     m_gutter->update();
+    emit breakpointToggled(line1Based);
+}
+
+void CodeEditorWidget::setBreakpoints(const QSet<int>& lines1Based) {
+    m_breakpoints = lines1Based;
+    if (m_gutter) m_gutter->update();
+}
+
+void CodeEditorWidget::setDebugExecutionLine(int line1Based) {
+    if (m_debugExecLine == line1Based) return;
+    m_debugExecLine = line1Based;
+    updateExtraSelections();
+}
+
+void CodeEditorWidget::setDebugStackFrameLine(int line1Based) {
+    if (m_debugStackLine == line1Based) return;
+    m_debugStackLine = line1Based;
+    updateExtraSelections();
 }
 
 void CodeEditorWidget::clearAllBreakpoints() {
@@ -1596,6 +1618,25 @@ void CodeEditorWidget::lineNumberAreaPaintEvent(QPaintEvent* event) {
                 const int d = qMin(10, lineH - 4);
                 p.drawEllipse(3, top + (lineH - d) / 2, d, d);
             }
+            if (lineNum == m_debugExecLine || lineNum == m_debugStackLine) {
+                const bool isExec = (lineNum == m_debugExecLine);
+                p.save();
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setBrush(isExec ? QColor(255, 212, 42) : QColor(88, 200, 108));
+                p.setPen(QColor(60, 48, 0));
+                const int cy = top + lineH / 2;
+                const int s = qMin(5, qMax(3, lineH / 3));
+                QPolygon arrow;
+                arrow << QPoint(2, cy - s + 1)
+                      << QPoint(2 + s, cy - s + 1)
+                      << QPoint(2 + s, cy - s - 1)
+                      << QPoint(2 + s * 2 + 1, cy)
+                      << QPoint(2 + s, cy + s + 1)
+                      << QPoint(2 + s, cy + s - 1)
+                      << QPoint(2, cy + s - 1);
+                p.drawPolygon(arrow);
+                p.restore();
+            }
             if (hasError) {
                 p.setPen(QColor(255, 255, 255));
             } else if (isCurrentLine) {
@@ -1658,7 +1699,7 @@ int CodeEditorWidget::findMatchingBracket(int pos) const {
 void CodeEditorWidget::updateExtraSelections() {
     QList<QTextEdit::ExtraSelection> extras;
 
-    // 1. Active line highlight
+    // 1. Active line highlight (or live debugger execution / stack-frame line)
     if (!isReadOnly()) {
         QTextEdit::ExtraSelection lineSel;
         lineSel.format.setBackground(m_palette.colors[ColPalette::CurrentLine]);
@@ -1666,6 +1707,30 @@ void CodeEditorWidget::updateExtraSelections() {
         lineSel.cursor = textCursor();
         lineSel.cursor.clearSelection();
         extras.append(lineSel);
+    }
+    if (m_debugStackLine > 0 && m_debugStackLine != m_debugExecLine) {
+        const QTextBlock blk = document()->findBlockByNumber(m_debugStackLine - 1);
+        if (blk.isValid()) {
+            const bool darkBg = (m_palette.colors[ColPalette::Background].lightness() < 128);
+            QTextEdit::ExtraSelection s;
+            s.format.setBackground(darkBg ? QColor(42, 92, 54) : QColor(186, 240, 194));
+            s.format.setProperty(QTextFormat::FullWidthSelection, true);
+            s.cursor = QTextCursor(blk);
+            s.cursor.clearSelection();
+            extras.append(s);
+        }
+    }
+    if (m_debugExecLine > 0) {
+        const QTextBlock blk = document()->findBlockByNumber(m_debugExecLine - 1);
+        if (blk.isValid()) {
+            const bool darkBg = (m_palette.colors[ColPalette::Background].lightness() < 128);
+            QTextEdit::ExtraSelection s;
+            s.format.setBackground(darkBg ? QColor(138, 114, 24) : QColor(255, 242, 128));
+            s.format.setProperty(QTextFormat::FullWidthSelection, true);
+            s.cursor = QTextCursor(blk);
+            s.cursor.clearSelection();
+            extras.append(s);
+        }
     }
 
     // 2. Find-all match highlights

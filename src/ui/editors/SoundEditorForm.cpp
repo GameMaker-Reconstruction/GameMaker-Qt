@@ -1,27 +1,206 @@
 #include "ui/editors/SoundEditorForm.h"
+#include "compiler/assets/AudioTranscoder.h"
+#include "compiler/assets/MiniaudioConfig.h"
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
 
-#include <QAudioOutput>
+#include <vorbis/vorbisfile.h>
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMediaPlayer>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
-#include <QTemporaryFile>
 #include <QUrl>
 
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+
 namespace gmide {
+
+struct SoundEditorForm::AudioPlaybackSession {
+    struct OggStream {
+        const uint8_t* data = nullptr;
+        size_t size = 0;
+        size_t pos = 0;
+    };
+
+    QByteArray rawData;
+    bool isOgg = false;
+    bool decoderReady = false;
+    bool deviceReady = false;
+    int oggChannels = 2;
+    OggStream oggStream{};
+    OggVorbis_File vorbisFile{};
+    ma_decoder decoder{};
+    ma_device device{};
+    std::atomic<float> volume{1.0f};
+    std::atomic<float> pan{0.0f}; // -1.0 (left) .. 0.0 (center) .. +1.0 (right)
+
+    ~AudioPlaybackSession() { stop(); }
+
+    static size_t oggRead(void* ptr, size_t size, size_t nmemb, void* ds) {
+        auto* s = static_cast<OggStream*>(ds);
+        if (!s || size == 0 || nmemb == 0) return 0;
+        const size_t avail = (s->pos < s->size) ? (s->size - s->pos) : 0;
+        const size_t cnt = std::min(nmemb, avail / size);
+        if (cnt > 0) {
+            std::memcpy(ptr, s->data + s->pos, cnt * size);
+            s->pos += cnt * size;
+        }
+        return cnt;
+    }
+
+    static int oggSeek(void* ds, ogg_int64_t offset, int whence) {
+        auto* s = static_cast<OggStream*>(ds);
+        if (!s) return -1;
+        int64_t target = 0;
+        if (whence == SEEK_SET) target = offset;
+        else if (whence == SEEK_CUR) target = static_cast<int64_t>(s->pos) + offset;
+        else if (whence == SEEK_END) target = static_cast<int64_t>(s->size) + offset;
+        else return -1;
+        if (target < 0 || static_cast<size_t>(target) > s->size) return -1;
+        s->pos = static_cast<size_t>(target);
+        return 0;
+    }
+
+    static long oggTell(void* ds) {
+        auto* s = static_cast<OggStream*>(ds);
+        return s ? static_cast<long>(s->pos) : -1;
+    }
+
+    static void dataCallback(ma_device* dev, void* pOutput, const void* /*pInput*/, ma_uint32 frameCount) {
+        auto* self = static_cast<AudioPlaybackSession*>(dev->pUserData);
+        auto* out = static_cast<float*>(pOutput);
+        if (!self || !self->decoderReady) {
+            std::memset(out, 0, static_cast<size_t>(frameCount) * 2 * sizeof(float));
+            return;
+        }
+
+        ma_uint64 framesRead = 0;
+        if (self->isOgg) {
+            ma_uint32 produced = 0;
+            while (produced < frameCount) {
+                float** pcm = nullptr;
+                int section = 0;
+                const long n = ov_read_float(&self->vorbisFile, &pcm,
+                                             static_cast<int>(frameCount - produced), &section);
+                if (n <= 0 || !pcm) break;
+                const int ch = self->oggChannels;
+                for (long i = 0; i < n; ++i) {
+                    const float l = pcm[0][i];
+                    const float r = (ch >= 2 && pcm[1]) ? pcm[1][i] : l;
+                    out[(produced + static_cast<ma_uint32>(i)) * 2 + 0] = l;
+                    out[(produced + static_cast<ma_uint32>(i)) * 2 + 1] = r;
+                }
+                produced += static_cast<ma_uint32>(n);
+            }
+            framesRead = produced;
+        } else {
+            ma_decoder_read_pcm_frames(&self->decoder, out, frameCount, &framesRead);
+        }
+
+        if (framesRead < frameCount) {
+            std::memset(out + framesRead * 2, 0,
+                        static_cast<size_t>(frameCount - framesRead) * 2 * sizeof(float));
+        }
+
+        const float vol = std::clamp(self->volume.load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float p = std::clamp(self->pan.load(std::memory_order_relaxed), -1.0f, 1.0f);
+        const float gainL = vol * std::min(1.0f, 1.0f - p);
+        const float gainR = vol * std::min(1.0f, 1.0f + p);
+        for (ma_uint64 i = 0; i < framesRead; ++i) {
+            out[i * 2 + 0] *= gainL;
+            out[i * 2 + 1] *= gainR;
+        }
+    }
+
+    bool start(const QByteArray& bytes, float initVolume, float initPan) {
+        stop();
+        if (bytes.isEmpty() || compiler::AudioTranscoder::isMidi(bytes)) {
+            return false;
+        }
+        rawData = bytes;
+        volume.store(std::clamp(initVolume, 0.0f, 1.0f), std::memory_order_relaxed);
+        pan.store(std::clamp(initPan, -1.0f, 1.0f), std::memory_order_relaxed);
+
+        ma_uint32 sampleRate = 44100;
+        if (compiler::AudioTranscoder::isOgg(rawData)) {
+            isOgg = true;
+            oggStream = {reinterpret_cast<const uint8_t*>(rawData.constData()),
+                         static_cast<size_t>(rawData.size()), 0};
+            ov_callbacks cbs{oggRead, oggSeek, nullptr, oggTell};
+            if (ov_open_callbacks(&oggStream, &vorbisFile, nullptr, 0, cbs) != 0) {
+                rawData.clear();
+                return false;
+            }
+            const vorbis_info* vi = ov_info(&vorbisFile, -1);
+            if (!vi || vi->rate <= 0 || vi->channels <= 0) {
+                ov_clear(&vorbisFile);
+                rawData.clear();
+                return false;
+            }
+            oggChannels = vi->channels;
+            sampleRate = static_cast<ma_uint32>(vi->rate);
+            decoderReady = true;
+        } else {
+            isOgg = false;
+            const ma_decoder_config decCfg = ma_decoder_config_init(ma_format_f32, 2, 0);
+            if (ma_decoder_init_memory(rawData.constData(), static_cast<size_t>(rawData.size()),
+                                       &decCfg, &decoder) != MA_SUCCESS) {
+                rawData.clear();
+                return false;
+            }
+            sampleRate = (decoder.outputSampleRate > 0) ? decoder.outputSampleRate : 44100;
+            decoderReady = true;
+        }
+
+        ma_device_config devCfg = ma_device_config_init(ma_device_type_playback);
+        devCfg.playback.format = ma_format_f32;
+        devCfg.playback.channels = 2;
+        devCfg.sampleRate = sampleRate;
+        devCfg.dataCallback = dataCallback;
+        devCfg.pUserData = this;
+
+        if (ma_device_init(nullptr, &devCfg, &device) != MA_SUCCESS) {
+            stop();
+            return false;
+        }
+        deviceReady = true;
+        if (ma_device_start(&device) != MA_SUCCESS) {
+            stop();
+            return false;
+        }
+        return true;
+    }
+
+    void stop() {
+        if (deviceReady) {
+            ma_device_uninit(&device);
+            deviceReady = false;
+        }
+        if (decoderReady) {
+            if (isOgg) {
+                ov_clear(&vorbisFile);
+            } else {
+                ma_decoder_uninit(&decoder);
+            }
+            decoderReady = false;
+        }
+        rawData.clear();
+    }
+};
 
 SoundEditorForm::SoundEditorForm(const QString& resourceKey,
                                  const SoundResource& sound,
@@ -33,13 +212,9 @@ SoundEditorForm::SoundEditorForm(const QString& resourceKey,
       m_working(sound),
       m_project(project),
       m_settings(settings),
-      m_isGms(!project || project->dialect == ProjectDialect::GMS14) {
+      m_isGms(!project || project->dialect == ProjectDialect::GMS14),
+      m_playback(std::make_unique<AudioPlaybackSession>()) {
     setWindowTitle(tr("Sound Properties: %1").arg(sound.name));
-
-    m_player = new QMediaPlayer(this);
-    m_audioOut = new QAudioOutput(this);
-    m_player->setAudioOutput(m_audioOut);
-    m_audioOut->setVolume(float(qBound(0.0, m_working.volume, 1.0)));
 
     if (m_isGms) {
         buildGmsLayout();
@@ -185,7 +360,7 @@ void SoundEditorForm::buildGmsLayout() {
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int v) {
         if (m_syncing) return;
         m_working.volume = v / 100.0;
-        m_audioOut->setVolume(float(m_working.volume));
+        if (m_playback) m_playback->volume.store(float(qBound(0.0, m_working.volume, 1.0)), std::memory_order_relaxed);
         setDirty(true);
     });
     connect(m_channelCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
@@ -312,12 +487,13 @@ void SoundEditorForm::buildGm8Layout() {
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int v) {
         if (m_syncing) return;
         m_working.volume = (v - 30) / 70.0;
-        m_audioOut->setVolume(float(qBound(0.0, m_working.volume, 1.0)));
+        if (m_playback) m_playback->volume.store(float(qBound(0.0, m_working.volume, 1.0)), std::memory_order_relaxed);
         setDirty(true);
     });
     connect(m_panSlider, &QSlider::valueChanged, this, [this](int v) {
         if (m_syncing) return;
         m_working.pan = v / 50.0;
+        if (m_playback) m_playback->pan.store(float(qBound(-1.0, m_working.pan, 1.0)), std::memory_order_relaxed);
         setDirty(true);
     });
     connect(m_preloadCheck, &QCheckBox::toggled, this, [this](bool on) {
@@ -327,9 +503,11 @@ void SoundEditorForm::buildGm8Layout() {
 
 void SoundEditorForm::refreshUiFromWorking() {
     m_syncing = true;
-    const QString fn = m_working.origName.isEmpty()
+    QString normOrig = m_working.origName;
+    normOrig.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const QString fn = normOrig.isEmpty()
                            ? (m_working.data.isEmpty() ? tr("<no sound>") : (m_working.name + m_working.extension))
-                           : QFileInfo(m_working.origName).fileName();
+                           : QFileInfo(normOrig).fileName();
     const QString sz = (!m_isGms || m_working.data.isEmpty())
                            ? QString()
                            : QStringLiteral(" (%1 KB)").arg(m_working.data.size() / 1024.0, 0, 'f', 1);
@@ -403,29 +581,16 @@ void SoundEditorForm::onSaveSound() {
 }
 
 void SoundEditorForm::onPlaySound() {
-    if (m_working.data.isEmpty()) return;
-    onStopSound();
-    const QString ext = m_working.extension.startsWith(QLatin1Char('.'))
-                            ? m_working.extension
-                            : (QStringLiteral(".") + m_working.extension);
-    m_tempAudioFile = std::make_unique<QTemporaryFile>(QDir::tempPath() + QStringLiteral("/gmide_snd_XXXXXX") + ext);
-    m_tempAudioFile->setAutoRemove(true);
-    if (m_tempAudioFile->open()) {
-        m_tempAudioFile->write(m_working.data);
-        m_tempAudioFile->flush();
-        m_tempAudioFile->close();
-        m_audioOut->setVolume(float(qBound(0.0, m_working.volume, 1.0)));
-        m_player->setSource(QUrl::fromLocalFile(m_tempAudioFile->fileName()));
-        m_player->play();
-    }
+    if (m_working.data.isEmpty() || !m_playback) return;
+    m_playback->start(m_working.data,
+                      float(qBound(0.0, m_working.volume, 1.0)),
+                      m_isGms ? 0.0f : float(qBound(-1.0, m_working.pan, 1.0)));
 }
 
 void SoundEditorForm::onStopSound() {
-    if (m_player) {
-        m_player->stop();
-        m_player->setSource(QUrl());
+    if (m_playback) {
+        m_playback->stop();
     }
-    m_tempAudioFile.reset();
 }
 
 void SoundEditorForm::onEditExternal() {

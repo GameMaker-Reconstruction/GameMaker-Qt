@@ -230,10 +230,9 @@ GmsConfig loadConfigXml(const QDir& rootDir, const QString& relPath) {
         return cfg;
     }
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() == u"Config") {
-            while (xml.readNextStartElement()) {
-                if (xml.name() == u"Options") {
+    if (xml.readNextStartElement() && xml.name() == u"Config") {
+        while (xml.readNextStartElement()) {
+            if (xml.name() == u"Options") {
                     while (xml.readNextStartElement()) {
                         const QString key = xml.name().toString();
                         const QString val = xml.readElementText();
@@ -254,7 +253,6 @@ GmsConfig loadConfigXml(const QDir& rootDir, const QString& relPath) {
                 }
             }
         }
-    }
     return cfg;
 }
 
@@ -535,8 +533,7 @@ bool GmxBackend::loadSpriteFile(const QString& xmlPath, SpriteResource& outSprit
     }
     bool foundRoot = false;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"sprite") continue;
+    if (xml.readNextStartElement() && xml.name() == u"sprite") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -600,8 +597,7 @@ bool GmxBackend::loadSoundFile(const QString& xmlPath, SoundResource& outSound, 
     bool foundRoot = false;
     QString dataFile;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"sound") continue;
+    if (xml.readNextStartElement() && xml.name() == u"sound") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -664,8 +660,7 @@ bool GmxBackend::loadBackgroundFile(const QString& xmlPath, BackgroundResource& 
     bool foundRoot = false;
     QString imgRel;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"background") continue;
+    if (xml.readNextStartElement() && xml.name() == u"background") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -713,8 +708,7 @@ bool GmxBackend::loadPathFile(const QString& xmlPath, PathResource& outPath, QSt
     }
     bool foundRoot = false;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"path") continue;
+    if (xml.readNextStartElement() && xml.name() == u"path") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -758,8 +752,7 @@ bool GmxBackend::loadFontFile(const QString& xmlPath, FontResource& outFont, QSt
     bool foundRoot = false;
     QString imgRel = fn.name + QStringLiteral(".png");
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"font") continue;
+    if (xml.readNextStartElement() && xml.name() == u"font") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -835,8 +828,7 @@ bool GmxBackend::loadTimelineFile(const QString& xmlPath, TimelineResource& outT
     }
     bool foundRoot = false;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"timeline") continue;
+    if (xml.readNextStartElement() && xml.name() == u"timeline") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             if (xml.name() == u"entry") {
@@ -881,8 +873,7 @@ bool GmxBackend::loadObjectFile(const QString& xmlPath, ObjectResource& outObjec
 
     bool foundRoot = false;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"object") continue;
+    if (xml.readNextStartElement() && xml.name() == u"object") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -963,8 +954,7 @@ bool GmxBackend::loadRoomFile(const QString& xmlPath, RoomResource& outRoom, QSt
     bool foundRoot = false;
     quint32 nextInstId = 100001;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"room") continue;
+    if (xml.readNextStartElement() && xml.name() == u"room") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -1120,8 +1110,7 @@ bool GmxBackend::loadExtensionFile(const QString& xmlPath, ExtensionResource& ou
     }
     bool foundRoot = false;
     QXmlStreamReader xml(&f);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"extension") continue;
+    if (xml.readNextStartElement() && xml.name() == u"extension") {
         foundRoot = true;
         while (xml.readNextStartElement()) {
             const auto n = xml.name();
@@ -1311,8 +1300,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
                 }
             };
         QXmlStreamReader pre(projectBytes);
-        while (pre.readNextStartElement()) {
-            if (pre.name() != u"assets") continue;
+        if (pre.readNextStartElement() && pre.name() == u"assets") {
             while (pre.readNextStartElement()) {
                 const auto t = pre.name();
                 if (t == u"Configs") countTree(pre, QStringLiteral("Configs"), QStringLiteral("Config"));
@@ -1344,8 +1332,7 @@ ProjectIoResult GmxBackend::load(const QString& path, Project& outProject, const
     };
 
     QXmlStreamReader xml(projectBytes);
-    while (xml.readNextStartElement()) {
-        if (xml.name() != u"assets") continue;
+    if (xml.readNextStartElement() && xml.name() == u"assets") {
         while (xml.readNextStartElement()) {
             const auto tag = xml.name();
             if (tag == u"Configs") {

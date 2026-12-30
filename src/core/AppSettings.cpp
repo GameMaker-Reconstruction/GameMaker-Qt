@@ -121,7 +121,6 @@ AppSettings AppSettings::load() {
 
     s.beginGroup(QStringLiteral("ToolchainGMS14"));
     cfg.gmsRunnerPath = s.value(QStringLiteral("RunnerPath")).toString();
-    cfg.gmsDebuggerPath = s.value(QStringLiteral("DebuggerPath")).toString();
     cfg.gmsExtraCompilerArgs = s.value(QStringLiteral("ExtraCompilerArgs")).toString();
     s.endGroup();
 
@@ -233,7 +232,6 @@ void AppSettings::save() const {
 
     s.beginGroup(QStringLiteral("ToolchainGMS14"));
     s.setValue(QStringLiteral("RunnerPath"), gmsRunnerPath);
-    s.setValue(QStringLiteral("DebuggerPath"), gmsDebuggerPath);
     s.setValue(QStringLiteral("ExtraCompilerArgs"), gmsExtraCompilerArgs);
     s.endGroup();
 

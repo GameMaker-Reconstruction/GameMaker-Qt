@@ -48,6 +48,7 @@ public:
         }
         // Empty code blocks emit a single `exit.i` so CODE entry length is non-zero
         if (m_stream.pos() == 0) {
+            emitDebugInfo(0);
             m_stream.emitU32(encodeInst1(VmOp::Exit, VmType::Int));
         }
         m_out.bytecode = std::move(m_stream.bytes());
@@ -55,6 +56,20 @@ public:
     }
 
 private:
+    void emitDebugInfo(int32_t charIndex) {
+        if (charIndex < 0) return;
+        const int32_t pos = static_cast<int32_t>(m_stream.pos());
+        if (m_lastDebugIdx >= 0 && m_out.debugInfo[static_cast<size_t>(m_lastDebugIdx)] == pos) {
+            m_out.debugInfo[static_cast<size_t>(m_lastDebugIdx + 1)] = charIndex;
+        } else if (m_lastDebugIdx < 0 ||
+                   m_out.debugInfo[static_cast<size_t>(m_lastDebugIdx)] != pos ||
+                   m_out.debugInfo[static_cast<size_t>(m_lastDebugIdx + 1)] != charIndex) {
+            m_lastDebugIdx = static_cast<int32_t>(m_out.debugInfo.size());
+            m_out.debugInfo.push_back(pos);
+            m_out.debugInfo.push_back(charIndex);
+        }
+    }
+
     void errorAt(int line, int col, const QString& msg) {
         m_hasError = true;
         m_diags.append({DiagnosticSeverity::Error, m_resName, line, col, msg});
@@ -935,6 +950,9 @@ private:
 
     void emitStmt(const StmtNode* s) {
         if (!s) return;
+        if (s->kind != StmtKind::Block && s->kind != StmtKind::Empty && s->kind != StmtKind::GlobalVarDecl) {
+            emitDebugInfo(s->charOffset);
+        }
         switch (s->kind) {
         case StmtKind::Empty:
         case StmtKind::GlobalVarDecl:
@@ -942,6 +960,9 @@ private:
         case StmtKind::Block:
             for (const StmtNode* child : s->stmts) {
                 emitStmt(child);
+            }
+            if (s->endCharOffset >= 0) {
+                emitDebugInfo(s->endCharOffset);
             }
             break;
         case StmtKind::VarDecl:
@@ -1008,6 +1029,9 @@ private:
             lblStart.mark(m_stream);
             emitStmt(s->body);
             lblCond.mark(m_stream);
+            if (s->endCharOffset >= 0) {
+                emitDebugInfo(s->endCharOffset);
+            }
             emitExpr(s->expr);
             ensureTopType(VmType::Bool);
             popType();
@@ -1236,6 +1260,7 @@ private:
     std::vector<VmLabel*> m_breakStack;
     std::vector<ActiveFrame> m_activeFrames;
     int m_continueHitCount = 0;
+    int32_t m_lastDebugIdx = -1;
     bool m_hasError = false;
 };
 

@@ -379,16 +379,28 @@ QString sanitizePackageFileStem(const QString& name) {
 
 } // namespace
 
+QString Gm8ExtensionManager::hostPlatformName() {
+#if defined(Q_OS_WIN)
+    return QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("macos");
+#else
+    return QStringLiteral("linux");
+#endif
+}
+
 QString Gm8ExtensionManager::ideExtensionsDir() {
     return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("extensions")));
 }
 
 QString Gm8ExtensionManager::ideGm8RuntimeDir() {
-    return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("runtime/gm8")));
+    return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("runtime/gm8/windows")));
 }
 
-QString Gm8ExtensionManager::ideGmsRuntimeDir() {
-    return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("runtime/gms")));
+QString Gm8ExtensionManager::ideGmsRuntimeDir(const QString& platform) {
+    const QString plat = platform.isEmpty() ? hostPlatformName() : platform;
+    return QDir::cleanPath(QDir(QCoreApplication::applicationDirPath())
+                               .filePath(QStringLiteral("runtime/gms/%1").arg(plat)));
 }
 
 QStringList Gm8ExtensionManager::extensionSearchDirs(const QString& projectFilePath,

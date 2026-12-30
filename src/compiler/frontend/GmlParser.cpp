@@ -215,15 +215,15 @@ private:
         case TokenKind::KwBreak:
             advance();
             skipSemicolons();
-            return m_prog.allocStmt(StmtKind::Break, tok.line, tok.column);
+            return m_prog.allocStmt(StmtKind::Break, tok.line, tok.column, tok.charOffset);
         case TokenKind::KwContinue:
             advance();
             skipSemicolons();
-            return m_prog.allocStmt(StmtKind::Continue, tok.line, tok.column);
+            return m_prog.allocStmt(StmtKind::Continue, tok.line, tok.column, tok.charOffset);
         case TokenKind::KwExit:
             advance();
             skipSemicolons();
-            return m_prog.allocStmt(StmtKind::Exit, tok.line, tok.column);
+            return m_prog.allocStmt(StmtKind::Exit, tok.line, tok.column, tok.charOffset);
         case TokenKind::KwReturn:
             return parseReturn();
         default:
@@ -233,7 +233,7 @@ private:
 
     StmtNode* parseBlock() {
         const GmlToken open = advance();
-        StmtNode* blk = m_prog.allocStmt(StmtKind::Block, open.line, open.column);
+        StmtNode* blk = m_prog.allocStmt(StmtKind::Block, open.line, open.column, open.charOffset);
         while (!isAtEnd() && !isBlockClose(peek().kind)) {
             skipSemicolons();
             if (isAtEnd() || isBlockClose(peek().kind)) break;
@@ -249,7 +249,7 @@ private:
             }
         }
         if (isBlockClose(peek().kind)) {
-            advance();
+            blk->endCharOffset = advance().charOffset;
         } else {
             errorAt(peek(), QStringLiteral("Expected '}' or 'end' to close block"));
         }
@@ -258,7 +258,7 @@ private:
 
     StmtNode* parseIf() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::If, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::If, kw.line, kw.column, kw.charOffset);
         s->expr = parseExpression();
         match(TokenKind::KwThen); // Optional classic GML `then`
         s->body = parseStatement();
@@ -271,7 +271,7 @@ private:
 
     StmtNode* parseWhile() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::While, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::While, kw.line, kw.column, kw.charOffset);
         s->expr = parseExpression();
         match(TokenKind::KwDo); // Optional classic GML `while (cond) do stmt`
         s->body = parseStatement();
@@ -280,9 +280,12 @@ private:
 
     StmtNode* parseDoUntil() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::DoUntil, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::DoUntil, kw.line, kw.column, kw.charOffset);
         s->body = parseStatement();
         skipSemicolons();
+        if (check(TokenKind::KwUntil)) {
+            s->endCharOffset = peek().charOffset;
+        }
         expect(TokenKind::KwUntil, "'until'");
         s->expr = parseExpression();
         skipSemicolons();
@@ -291,7 +294,7 @@ private:
 
     StmtNode* parseFor() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::For, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::For, kw.line, kw.column, kw.charOffset);
         expect(TokenKind::LParen, "'(' after 'for'");
 
         // Init statement (optional)
@@ -333,7 +336,7 @@ private:
 
     StmtNode* parseRepeat() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::Repeat, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::Repeat, kw.line, kw.column, kw.charOffset);
         s->expr = parseExpression();
         s->body = parseStatement();
         return s;
@@ -341,7 +344,7 @@ private:
 
     StmtNode* parseWith() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::With, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::With, kw.line, kw.column, kw.charOffset);
         s->expr = parseExpression();
         match(TokenKind::KwDo);
         s->body = parseStatement();
@@ -350,7 +353,7 @@ private:
 
     StmtNode* parseSwitch() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::Switch, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::Switch, kw.line, kw.column, kw.charOffset);
         s->expr = parseExpression();
         if (!isBlockOpen(peek().kind)) {
             errorAt(peek(), QStringLiteral("Expected '{' after switch expression"));
@@ -396,7 +399,7 @@ private:
 
     StmtNode* parseVarDecl(bool consumeSemi = true) {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::VarDecl, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::VarDecl, kw.line, kw.column, kw.charOffset);
         while (check(TokenKind::Identifier)) {
             const GmlToken nameTok = advance();
             std::string vname(nameTok.lexeme);
@@ -404,7 +407,7 @@ private:
             s->varNames.push_back(vname);
 
             if (match(TokenKind::Assign)) {
-                StmtNode* init = m_prog.allocStmt(StmtKind::Assign, nameTok.line, nameTok.column);
+                StmtNode* init = m_prog.allocStmt(StmtKind::Assign, nameTok.line, nameTok.column, nameTok.charOffset);
                 ExprNode* lhs = m_prog.allocExpr(ExprKind::Ident, nameTok.line, nameTok.column);
                 lhs->text = vname;
                 init->op = TokenKind::Assign;
@@ -493,7 +496,7 @@ private:
 
     StmtNode* parseReturn() {
         const GmlToken kw = advance();
-        StmtNode* s = m_prog.allocStmt(StmtKind::Return, kw.line, kw.column);
+        StmtNode* s = m_prog.allocStmt(StmtKind::Return, kw.line, kw.column, kw.charOffset);
         if (!check(TokenKind::Semicolon) && !isBlockClose(peek().kind) &&
             !isAtEnd() && !check(TokenKind::KwElse) && !check(TokenKind::KwCase) &&
             !check(TokenKind::KwDefault) && !check(TokenKind::KwUntil) &&
@@ -515,7 +518,7 @@ private:
             ExprNode* inc = m_prog.allocExpr(ExprKind::PreIncDec, startTok.line, startTok.column);
             inc->op = op;
             inc->left = target;
-            StmtNode* s = m_prog.allocStmt(StmtKind::ExprStmt, startTok.line, startTok.column);
+            StmtNode* s = m_prog.allocStmt(StmtKind::ExprStmt, startTok.line, startTok.column, startTok.charOffset);
             s->expr = inc;
             if (consumeSemi) skipSemicolons();
             return s;
@@ -526,13 +529,13 @@ private:
         if (!lhs) {
             errorAt(startTok, QStringLiteral("Expected statement"));
             advance();
-            return m_prog.allocStmt(StmtKind::Empty, startTok.line, startTok.column);
+            return m_prog.allocStmt(StmtKind::Empty, startTok.line, startTok.column, startTok.charOffset);
         }
 
         if (isAssignOp(peek().kind)) {
             const TokenKind assignOp = advance().kind;
             ExprNode* rhs = parseExpression();
-            StmtNode* s = m_prog.allocStmt(StmtKind::Assign, startTok.line, startTok.column);
+            StmtNode* s = m_prog.allocStmt(StmtKind::Assign, startTok.line, startTok.column, startTok.charOffset);
             s->op = assignOp;
             s->expr = lhs;
             s->expr2 = rhs;
@@ -541,7 +544,7 @@ private:
         }
 
         if (lhs->kind == ExprKind::Call || lhs->kind == ExprKind::PostIncDec || lhs->kind == ExprKind::PreIncDec) {
-            StmtNode* s = m_prog.allocStmt(StmtKind::ExprStmt, startTok.line, startTok.column);
+            StmtNode* s = m_prog.allocStmt(StmtKind::ExprStmt, startTok.line, startTok.column, startTok.charOffset);
             s->expr = lhs;
             if (consumeSemi) skipSemicolons();
             return s;

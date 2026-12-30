@@ -22,6 +22,7 @@ namespace gmide {
 
 struct CodeEditorLaunchRequest;
 class CompileForm;
+class GmsDebuggerWindow;
 class ToolchainRunner;
 class VclTitleBar;
 class VclWindowBorderController;
@@ -124,6 +125,7 @@ private:
     WorkspaceWindowManager* m_workspace = nullptr;
     CompileForm* m_compileForm = nullptr;
     ToolchainRunner* m_toolchain = nullptr;
+    GmsDebuggerWindow* m_debuggerWindow = nullptr;
 
     // Toolbar widgets (matching GMS ToolBar + ToolBar1)
     QToolBar* m_mainToolBar = nullptr;

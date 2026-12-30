@@ -34,6 +34,8 @@ struct CompiledCodeUnit {
     std::vector<VmVarPatch> varPatches;
     std::vector<VmFuncPatch> funcPatches;
     std::vector<VmStringPatch> stringPatches;
+    // Flat pairs of [bytecodeOffset, utf16SourceCharOffset] for GMS 1.4 .yydebug DBGI chunk
+    std::vector<int32_t> debugInfo;
     int32_t numArguments = 0;
 };
 

@@ -8,11 +8,12 @@ class QAction;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QTabWidget;
+class QStackedWidget;
 class QToolBar;
 
 namespace gmide {
 
+class CodeEditorTabBar;
 class CodeEditorWidget;
 class CodeSearchPanel;
 
@@ -56,11 +57,15 @@ private:
     QComboBox* m_typeCombo = nullptr;
     QAction* m_actFind = nullptr;
     QAction* m_actComplete = nullptr;
-    QTabWidget* m_tabs = nullptr;
+    CodeEditorTabBar* m_tabBar = nullptr;
+    QStackedWidget* m_editorStack = nullptr;
     CodeEditorWidget* m_vertexEditor = nullptr;
     CodeEditorWidget* m_fragmentEditor = nullptr;
     CodeSearchPanel* m_searchPanel = nullptr;
     QLabel* m_posLabel = nullptr;
+    QLabel* m_insLabel = nullptr;
+    QLabel* m_modifiedLabel = nullptr;
+    QLabel* m_fontPtLabel = nullptr;
 };
 
 } // namespace gmide

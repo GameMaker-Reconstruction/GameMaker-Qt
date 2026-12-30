@@ -2875,7 +2875,13 @@ void MainWindow::onCheckAllScripts() {
 
     for (int i = 0; i < m_project.scripts.slotCount(); ++i) {
         if (const auto* sc = m_project.scripts.atSlot(i)) {
-            checkCodeUnit(tr("Script %1").arg(sc->name), sc->code);
+            if (m_project.dialect == ProjectDialect::GMS14 && sc->code.contains(QStringLiteral("#define"))) {
+                for (const auto& sec : splitScriptDefineTabs(sc->name, sc->code)) {
+                    checkCodeUnit(tr("Script %1").arg(sec.name), sec.code);
+                }
+            } else {
+                checkCodeUnit(tr("Script %1").arg(sc->name), sc->code);
+            }
         }
     }
     for (int i = 0; i < m_project.objects.slotCount(); ++i) {

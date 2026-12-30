@@ -137,6 +137,16 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
     topLay->addStretch(1);
     outer->addWidget(topRow, 0);
 
+    // --- Tab Strip (exact GMS 1.4 single "action" tab) ---
+    const bool isGms = (!project || project->dialect == ProjectDialect::GMS14);
+    m_tabBar = new CodeEditorTabBar(this);
+    m_tabBar->setClosableTabs(false);
+    m_tabBar->setShowAddTab(false);
+    m_tabBar->addTab(QStringLiteral("action"));
+    m_tabBar->setCurrentIndex(0);
+    m_tabBar->setVisible(isGms);
+    outer->addWidget(m_tabBar, 0);
+
     // --- CodeEditor + SearchPanel ---
     auto* body = new QWidget(this);
     auto* bodyLay = new QHBoxLayout(body);
@@ -144,6 +154,7 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
     bodyLay->setSpacing(0);
 
     m_editor = new CodeEditorWidget(body);
+    m_editor->setResourceName(title);
     m_editor->configure(settings, project ? project->dialect : ProjectDialect::GMS14, CodeLanguage::Gml, project);
     m_editor->setPlainText(initialCode);
     bodyLay->addWidget(m_editor, 1);
@@ -154,19 +165,40 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
 
     outer->addWidget(body, 1);
 
-    // --- Status Bar ---
+    // --- Real-Time Syntax Error Bar (1:1 GMS 1.4, hidden when no syntax errors) ---
+    m_errorBar = new CodeErrorBar(this);
+    outer->addWidget(m_errorBar, 0);
+
+    // --- Status Bar (1:1 GMS 1.4: Line/Total: Col | INS | Modified | Font pt | Calltip) ---
     auto* statusBar = new QWidget(this);
     statusBar->setFixedHeight(20);
     auto* statusLay = new QHBoxLayout(statusBar);
     statusLay->setContentsMargins(6, 1, 6, 1);
-    statusLay->setSpacing(12);
-    m_posLabel = new QLabel(tr("Line: 1   Col: 1"), statusBar);
-    m_posLabel->setMinimumWidth(110);
+    statusLay->setSpacing(10);
+    m_posLabel = new QLabel(tr("1/1:  1"), statusBar);
+    m_posLabel->setMinimumWidth(72);
+    m_insLabel = new QLabel(tr("INS"), statusBar);
+    m_insLabel->setMinimumWidth(32);
+    m_modifiedLabel = new QLabel(statusBar);
+    m_modifiedLabel->setMinimumWidth(56);
+    m_fontPtLabel = new QLabel(QStringLiteral("%1 pt").arg(qMax(6, settings.codeFontSize)), statusBar);
+    m_fontPtLabel->setMinimumWidth(42);
     m_calltipLabel = new QLabel(statusBar);
     m_calltipLabel->setTextFormat(Qt::RichText);
     statusLay->addWidget(m_posLabel, 0);
+    statusLay->addWidget(m_insLabel, 0);
+    statusLay->addWidget(m_modifiedLabel, 0);
+    statusLay->addWidget(m_fontPtLabel, 0);
     statusLay->addWidget(m_calltipLabel, 1);
     outer->addWidget(statusBar, 0);
+
+    connect(this, &ResourceEditorWindow::dirtyChanged, this, [this](bool dirty) {
+        if (m_modifiedLabel) {
+            m_modifiedLabel->setText(dirty ? tr("Modified") : QString());
+        }
+    });
+    connect(m_editor, &CodeEditorWidget::syntaxErrorsChanged, m_errorBar, &CodeErrorBar::setErrors);
+    connect(m_errorBar, &CodeErrorBar::errorClicked, m_editor, &CodeEditorWidget::jumpToLineColumn);
 
     connect(actUndo, &QAction::triggered, m_editor, &QPlainTextEdit::undo);
     connect(actRedo, &QAction::triggered, m_editor, &QPlainTextEdit::redo);
@@ -181,8 +213,17 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
         m_searchPanel->focusFindBox(m_editor->textCursor().selectedText());
     });
     connect(m_editor, &QPlainTextEdit::cursorPositionChanged, this, &CodeActionEditorForm::onUpdateCursorStatus);
+    connect(m_editor, &QPlainTextEdit::blockCountChanged, this, [this](int) { onUpdateCursorStatus(); });
+    connect(m_editor, &CodeEditorWidget::overwriteModeChanged, this, [this](bool ovr) {
+        if (m_insLabel) m_insLabel->setText(ovr ? tr("OVR") : tr("INS"));
+    });
     connect(m_editor, &CodeEditorWidget::calltipChanged, this, &CodeActionEditorForm::onCalltipChanged);
     connect(m_editor, &QPlainTextEdit::textChanged, this, [this]() { setDirty(true); });
+    connect(&SkinManager::instance(), &SkinManager::skinChanged, this, [this]() {
+        m_editor->applyPaletteAndFont(SkinManager::instance().codePalette(), m_settings);
+        if (m_tabBar) m_tabBar->update();
+        if (m_errorBar) m_errorBar->update();
+    });
 
     connect(m_searchPanel, &CodeSearchPanel::searchPatternChanged, m_editor, &CodeEditorWidget::setSearchHighlight);
     connect(m_searchPanel, &CodeSearchPanel::findRequested, this, [this](int mode) {
@@ -198,6 +239,11 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
     });
 
     setDirty(false);
+    if (m_settings.checkCodeWhileTyping && !initialCode.trimmed().isEmpty()) {
+        m_editor->runSyntaxCheckNow();
+        m_errorBar->setErrors(m_editor->syntaxErrors());
+    }
+    onUpdateCursorStatus();
 }
 
 QString CodeActionEditorForm::resultCode() const {
@@ -221,6 +267,14 @@ void CodeActionEditorForm::applySkinAndSettings(const AppSettings& settings) {
     m_settings = settings;
     setSkipClosePrompt(settings.noPromptClosingCodeEditor);
     m_editor->applyPaletteAndFont(SkinManager::instance().codePalette(), settings);
+    if (m_fontPtLabel) {
+        m_fontPtLabel->setText(QStringLiteral("%1 pt").arg(qMax(6, settings.codeFontSize)));
+    }
+    if (m_tabBar) m_tabBar->update();
+    if (m_errorBar) {
+        m_errorBar->setErrors(m_editor->syntaxErrors());
+        m_errorBar->update();
+    }
 }
 
 void CodeActionEditorForm::applyLiveEditsTo(Project& snapshot) const {
@@ -385,18 +439,17 @@ void CodeActionEditorForm::onSaveToFile() {
 }
 
 void CodeActionEditorForm::onCheckSyntax() {
-    const auto errs = GmlDictionary::checkSyntax(m_editor->toPlainText());
+    m_editor->runSyntaxCheckNow();
+    const auto& errs = m_editor->syntaxErrors();
+    if (m_errorBar) m_errorBar->setErrors(errs);
     if (errs.isEmpty()) {
         VclMessageBox::information(this, tr("Syntax Check"), tr("No syntax errors found."));
         return;
     }
     const auto& first = errs.first();
-    QTextCursor tc(m_editor->document()->findBlockByNumber(qMax(0, first.line - 1)));
-    tc.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMax(0, first.column - 1));
-    m_editor->setTextCursor(tc);
-    m_editor->setFocus();
+    m_editor->jumpToLineColumn(first.line, first.column);
     VclMessageBox::warning(this, tr("Syntax Error"),
-                           tr("Line %1, Col %2: %3").arg(first.line).arg(first.column).arg(first.message));
+                           tr("ERROR at line %1 pos %2: %3").arg(first.line).arg(first.column).arg(first.message));
 }
 
 void CodeActionEditorForm::onToggleFindPanel() {
@@ -411,7 +464,10 @@ void CodeActionEditorForm::onToggleFindPanel() {
 
 void CodeActionEditorForm::onUpdateCursorStatus() {
     const QTextCursor tc = m_editor->textCursor();
-    m_posLabel->setText(tr("Line: %1   Col: %2").arg(tc.blockNumber() + 1).arg(tc.positionInBlock() + 1));
+    const int line = tc.blockNumber() + 1;
+    const int total = qMax(1, m_editor->blockCount());
+    const int col = tc.positionInBlock() + 1;
+    m_posLabel->setText(QStringLiteral("%1/%2:  %3").arg(line).arg(total).arg(col));
 }
 
 void CodeActionEditorForm::onCalltipChanged(const QString& signature, int activeArg) {

@@ -17,7 +17,9 @@ class QToolButton;
 
 namespace gmide {
 
+class CodeEditorTabBar;
 class CodeEditorWidget;
+class CodeErrorBar;
 class CodeSearchPanel;
 
 // 1:1 recreation of GMS 1.4 / GM 8.1 TCodeForm as a non-modal ResourceEditorWindow:
@@ -42,6 +44,8 @@ public:
 
     QString resultCode() const;
     QString resultWhoName() const;
+    CodeEditorWidget* codeEditor() const { return m_editor; }
+    CodeErrorBar* errorBar() const { return m_errorBar; }
 
     void applySkinAndSettings(const AppSettings& settings);
     void setOwnerInfo(ResourceCategory category, std::shared_ptr<QString> trackedName) {
@@ -93,9 +97,14 @@ private:
     QLineEdit* m_whoNameEdit = nullptr;
     QToolButton* m_whoMenuBtn = nullptr;
 
+    CodeEditorTabBar* m_tabBar = nullptr;
     CodeEditorWidget* m_editor = nullptr;
     CodeSearchPanel* m_searchPanel = nullptr;
+    CodeErrorBar* m_errorBar = nullptr;
     QLabel* m_posLabel = nullptr;
+    QLabel* m_insLabel = nullptr;
+    QLabel* m_modifiedLabel = nullptr;
+    QLabel* m_fontPtLabel = nullptr;
     QLabel* m_calltipLabel = nullptr;
 };
 

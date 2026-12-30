@@ -20,6 +20,25 @@ struct GmlSyntaxError {
     int line = 1; // 1-indexed
     int column = 1;
     QString message;
+
+    bool operator==(const GmlSyntaxError&) const = default;
+};
+
+enum class CompletionKind {
+    Function,
+    Script,
+    Variable,
+    Constant,
+    Macro,
+    Keyword,
+    Resource
+};
+
+struct GmlCompletionItem {
+    QString name;      // Identifier inserted on accept
+    QString kindLabel; // Left column category ("function", "script", "variable", "constant", "macro", "keyword", "sprite", ...)
+    QString params;    // Signature parameter suffix e.g. "(left,top,width,height,inside)" or "()"
+    CompletionKind kind = CompletionKind::Function;
 };
 
 // Loads and indexes GM 8.x (fnames_gm8.txt) and GMS 1.4 (fnames_gms.txt) GML
@@ -47,6 +66,8 @@ public:
     // Build combined completion candidate list (built-ins + project resources/scripts/macros/extensions)
     QStringList completionWords(ProjectDialect dialect, const Project* project = nullptr) const;
     QStringList shaderCompletionWords(const QString& shaderType) const;
+    QVector<GmlCompletionItem> completionItems(ProjectDialect dialect, const Project* project = nullptr) const;
+    QVector<GmlCompletionItem> shaderCompletionItems(const QString& shaderType) const;
 
     // Lightweight structural GML syntax checker (brackets, strings, block comments)
     static QVector<GmlSyntaxError> checkSyntax(const QString& code);

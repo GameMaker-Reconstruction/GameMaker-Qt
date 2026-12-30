@@ -65,8 +65,15 @@ void GmlHighlighter::setProjectSymbols(const Project* project) {
         addRes(project->objects.activeNames());
         addRes(project->rooms.activeNames());
 
-        for (const QString& sc : project->scripts.activeNames()) {
-            m_projectScripts.insert(sc);
+        for (int i = 0; i < project->scripts.slotCount(); ++i) {
+            if (const auto* sc = project->scripts.atSlot(i)) {
+                m_projectScripts.insert(sc->name);
+                if (sc->code.contains(QStringLiteral("#define"))) {
+                    for (const auto& sec : splitScriptDefineTabs(sc->name, sc->code)) {
+                        if (!sec.name.isEmpty()) m_projectScripts.insert(sec.name);
+                    }
+                }
+            }
         }
         for (const auto& m : project->macros) {
             m_projectMacros.insert(m.name);

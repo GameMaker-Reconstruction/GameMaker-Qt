@@ -10,7 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
 
@@ -96,15 +96,24 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
 
     root->addWidget(m_toolBar, 0);
 
-    // --- Vertex / Fragment Tabs + SearchPanel ---
+    // --- Tab Strip (1:1 GMS 1.4 Vertex / Fragment tabs) ---
+    m_tabBar = new CodeEditorTabBar(this);
+    m_tabBar->setClosableTabs(false);
+    m_tabBar->setShowAddTab(false);
+    m_tabBar->addTab(tr("Vertex"));
+    m_tabBar->addTab(tr("Fragment"));
+    m_tabBar->setCurrentIndex(0);
+    root->addWidget(m_tabBar, 0);
+
+    // --- Vertex / Fragment Editors + SearchPanel ---
     auto* body = new QWidget(this);
     auto* bodyLay = new QHBoxLayout(body);
     bodyLay->setContentsMargins(0, 0, 0, 0);
     bodyLay->setSpacing(0);
 
-    m_tabs = new QTabWidget(body);
-    m_vertexEditor = new CodeEditorWidget(m_tabs);
-    m_fragmentEditor = new CodeEditorWidget(m_tabs);
+    m_editorStack = new QStackedWidget(body);
+    m_vertexEditor = new CodeEditorWidget(m_editorStack);
+    m_fragmentEditor = new CodeEditorWidget(m_editorStack);
 
     const CodeLanguage lang = shader.type.startsWith(QStringLiteral("HLSL"), Qt::CaseInsensitive)
                                   ? CodeLanguage::ShaderHlsl
@@ -114,9 +123,10 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     m_vertexEditor->setPlainText(shader.vertexCode);
     m_fragmentEditor->setPlainText(shader.fragmentCode);
 
-    m_tabs->addTab(m_vertexEditor, tr("Vertex"));
-    m_tabs->addTab(m_fragmentEditor, tr("Fragment"));
-    bodyLay->addWidget(m_tabs, 1);
+    m_editorStack->addWidget(m_vertexEditor);
+    m_editorStack->addWidget(m_fragmentEditor);
+    m_editorStack->setCurrentIndex(0);
+    bodyLay->addWidget(m_editorStack, 1);
 
     m_searchPanel = new CodeSearchPanel(true, tr("Search in both tabs"), body);
     m_searchPanel->setVisible(false);
@@ -128,10 +138,27 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     statusBar->setFixedHeight(20);
     auto* statusLay = new QHBoxLayout(statusBar);
     statusLay->setContentsMargins(6, 1, 6, 1);
-    m_posLabel = new QLabel(tr("Line: 1   Col: 1"), statusBar);
-    statusLay->addWidget(m_posLabel);
+    statusLay->setSpacing(10);
+    m_posLabel = new QLabel(tr("1/1:  1"), statusBar);
+    m_posLabel->setMinimumWidth(72);
+    m_insLabel = new QLabel(tr("INS"), statusBar);
+    m_insLabel->setMinimumWidth(32);
+    m_modifiedLabel = new QLabel(statusBar);
+    m_modifiedLabel->setMinimumWidth(56);
+    m_fontPtLabel = new QLabel(QStringLiteral("%1 pt").arg(qMax(6, settings.codeFontSize)), statusBar);
+    m_fontPtLabel->setMinimumWidth(42);
+    statusLay->addWidget(m_posLabel, 0);
+    statusLay->addWidget(m_insLabel, 0);
+    statusLay->addWidget(m_modifiedLabel, 0);
+    statusLay->addWidget(m_fontPtLabel, 0);
     statusLay->addStretch(1);
     root->addWidget(statusBar, 0);
+
+    connect(this, &ResourceEditorWindow::dirtyChanged, this, [this](bool dirty) {
+        if (m_modifiedLabel) {
+            m_modifiedLabel->setText(dirty ? tr("Modified") : QString());
+        }
+    });
 
     connect(actUndo, &QAction::triggered, this, [this]() { currentEditor()->undo(); });
     connect(actRedo, &QAction::triggered, this, [this]() { currentEditor()->redo(); });
@@ -148,6 +175,10 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     auto wireEd = [this](CodeEditorWidget* ed) {
         connect(ed, &QPlainTextEdit::textChanged, this, [this]() { setDirty(true); });
         connect(ed, &QPlainTextEdit::cursorPositionChanged, this, &ShaderEditorForm::onUpdateCursorStatus);
+        connect(ed, &QPlainTextEdit::blockCountChanged, this, [this](int) { onUpdateCursorStatus(); });
+        connect(ed, &CodeEditorWidget::overwriteModeChanged, this, [this, ed](bool ovr) {
+            if (ed == currentEditor() && m_insLabel) m_insLabel->setText(ovr ? tr("OVR") : tr("INS"));
+        });
         connect(ed, &CodeEditorWidget::findShortcutRequested, this, [this, ed]() {
             m_actFind->setChecked(true);
             m_searchPanel->setVisible(true);
@@ -157,7 +188,11 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     wireEd(m_vertexEditor);
     wireEd(m_fragmentEditor);
     connect(m_nameEdit, &QLineEdit::textEdited, this, [this]() { setDirty(true); });
-    connect(m_tabs, &QTabWidget::currentChanged, this, &ShaderEditorForm::onUpdateCursorStatus);
+    connect(m_tabBar, &CodeEditorTabBar::currentChanged, this, [this](int idx) {
+        m_editorStack->setCurrentIndex(idx);
+        if (m_insLabel) m_insLabel->setText(currentEditor()->overwriteMode() ? tr("OVR") : tr("INS"));
+        onUpdateCursorStatus();
+    });
 
     connect(m_searchPanel, &CodeSearchPanel::searchPatternChanged, this, [this](const QString& q, bool cs, bool ww) {
         m_vertexEditor->setSearchHighlight(q, cs, ww);
@@ -166,8 +201,8 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     connect(m_searchPanel, &CodeSearchPanel::findRequested, this, [this](int mode) {
         if (!currentEditor()->findOccurrence(m_searchPanel->findText(), m_searchPanel->caseSensitive(), m_searchPanel->wholeWord(), mode) &&
             m_searchPanel->searchInAllTabs()) {
-            const int other = (m_tabs->currentIndex() == 0) ? 1 : 0;
-            m_tabs->setCurrentIndex(other);
+            const int other = (m_tabBar->currentIndex() == 0) ? 1 : 0;
+            m_tabBar->setCurrentIndex(other);
             currentEditor()->findOccurrence(m_searchPanel->findText(), m_searchPanel->caseSensitive(), m_searchPanel->wholeWord(), mode);
         }
     });
@@ -190,11 +225,14 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     connect(&SkinManager::instance(), &SkinManager::skinChanged, this, [this]() {
         m_vertexEditor->applyPaletteAndFont(SkinManager::instance().codePalette(), m_settings);
         m_fragmentEditor->applyPaletteAndFont(SkinManager::instance().codePalette(), m_settings);
+        if (m_tabBar) m_tabBar->update();
     });
+    setDirty(false);
+    onUpdateCursorStatus();
 }
 
 CodeEditorWidget* ShaderEditorForm::currentEditor() const {
-    return (m_tabs->currentIndex() == 1) ? m_fragmentEditor : m_vertexEditor;
+    return (m_tabBar && m_tabBar->currentIndex() == 1) ? m_fragmentEditor : m_vertexEditor;
 }
 
 void ShaderEditorForm::onShaderTypeChanged(int /*index*/) {
@@ -260,7 +298,7 @@ void ShaderEditorForm::onLoadFromFile() {
 }
 
 void ShaderEditorForm::onSaveToFile() {
-    const QString ext = (m_tabs->currentIndex() == 1) ? QStringLiteral(".fsh") : QStringLiteral(".vsh");
+    const QString ext = (m_tabBar && m_tabBar->currentIndex() == 1) ? QStringLiteral(".fsh") : QStringLiteral(".vsh");
     const QString path = QFileDialog::getSaveFileName(
         this, tr("Save Shader Source"), m_nameEdit->text().trimmed() + ext,
         tr("Shader Files (*.vsh *.fsh *.glsl *.hlsl);;All Files (*)"));
@@ -283,8 +321,13 @@ void ShaderEditorForm::onToggleFindPanel() {
 }
 
 void ShaderEditorForm::onUpdateCursorStatus() {
-    const QTextCursor tc = currentEditor()->textCursor();
-    m_posLabel->setText(tr("Line: %1   Col: %2").arg(tc.blockNumber() + 1).arg(tc.positionInBlock() + 1));
+    auto* ed = currentEditor();
+    if (!ed || !m_posLabel) return;
+    const QTextCursor tc = ed->textCursor();
+    const int line = tc.blockNumber() + 1;
+    const int total = qMax(1, ed->blockCount());
+    const int col = tc.positionInBlock() + 1;
+    m_posLabel->setText(QStringLiteral("%1/%2:  %3").arg(line).arg(total).arg(col));
 }
 
 void ShaderEditorForm::onProjectResourceRenamed(ResourceCategory cat,

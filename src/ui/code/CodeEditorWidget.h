@@ -4,19 +4,23 @@
 #include "core/ProjectDialect.h"
 #include "core/ProjectModel.h"
 #include "skin/ColPalette.h"
+#include "ui/code/GmlDictionary.h"
 #include "ui/code/GmlHighlighter.h"
 
+#include <QHash>
 #include <QPlainTextEdit>
 #include <QSet>
+#include <QVector>
 #include <QWidget>
 
 class QCheckBox;
 class QComboBox;
-class QCompleter;
 class QPushButton;
-class QStringListModel;
+class QTimer;
 
 namespace gmide {
+
+class CodeCompletionPopup;
 
 // 1:1 recreation of GMS 1.4 / GM 8.1 embedded GML & Shader code editor:
 //   - Line number + breakpoint + bookmark gutter using exact .col palette
@@ -34,6 +38,18 @@ public:
     void applyPaletteAndFont(const ColPalette& palette, const AppSettings& settings);
     void setAutoCompletionEnabled(bool enabled);
     bool isAutoCompletionEnabled() const { return m_autoCompleteEnabled; }
+    void setShowLineNumbers(bool show);
+    bool showLineNumbers() const { return m_settings.showLineNumbers; }
+    void showCompletionPopup(bool forceShowAll = false);
+    QWidget* completionPopupWidget() const;
+
+    // Real-time GML syntax checking (powered by compiler::GmlParser)
+    void setResourceName(const QString& name) { m_resourceName = name; }
+    void runSyntaxCheckNow();
+    void clearSyntaxErrors();
+    const QVector<GmlSyntaxError>& syntaxErrors() const { return m_syntaxErrors; }
+    void jumpToLineColumn(int line1Based, int column1Based);
+    QString gutterToolTipAt(const QPoint& pos) const;
 
     // Breakpoint & bookmark helpers
     void toggleBreakpointAtLine(int line1Based);
@@ -58,10 +74,16 @@ public:
 signals:
     void calltipChanged(const QString& signature, int activeArgIndex);
     void findShortcutRequested();
+    void overwriteModeChanged(bool overwrite);
+    void syntaxErrorsChanged(const QVector<GmlSyntaxError>& errors);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
 
 private slots:
     void updateLineNumberAreaWidth(int newBlockCount);
@@ -69,6 +91,7 @@ private slots:
     void updateExtraSelections();
     void updateCalltip();
     void insertCompletion(const QString& completion);
+    void scheduleSyntaxCheck();
 
 private:
     QString wordUnderCursor() const;
@@ -77,14 +100,19 @@ private:
 
     QWidget* m_gutter = nullptr;
     GmlHighlighter* m_highlighter = nullptr;
-    QCompleter* m_completer = nullptr;
-    QStringListModel* m_completerModel = nullptr;
+    CodeCompletionPopup* m_completionPopup = nullptr;
+    QTimer* m_syntaxTimer = nullptr;
 
     ColPalette m_palette;
     AppSettings m_settings;
     ProjectDialect m_dialect = ProjectDialect::GMS14;
     CodeLanguage m_language = CodeLanguage::Gml;
+    const Project* m_project = nullptr;
+    QString m_resourceName = QStringLiteral("code");
     bool m_autoCompleteEnabled = true;
+
+    QVector<GmlSyntaxError> m_syntaxErrors;
+    QHash<int, QString> m_errorLines; // 1-based line -> formatted error tooltip
 
     QSet<int> m_breakpoints; // 1-based line numbers
     QHash<int, int> m_bookmarks; // slot 0..9 -> 1-based line
@@ -123,6 +151,91 @@ private:
     QCheckBox* m_wholeCheck = nullptr;
     QCheckBox* m_findAllTabsCheck = nullptr;
     QCheckBox* m_replaceAllTabsCheck = nullptr;
+};
+
+// 1:1 GMS 1.4 code editor tab bar (used by ScriptEditorForm, CodeActionEditorForm, ShaderEditorForm):
+//   - VCLSkin rounded tabs with accent top bar on active tab
+//   - Optional per-tab close 'x' button and trailing blank add-tab stub (for GMS `#define` sub-scripts)
+//   - Single non-closable "action" tab for Object/Timeline/Room code actions
+class CodeEditorTabBar : public QWidget {
+    Q_OBJECT
+public:
+    explicit CodeEditorTabBar(QWidget* parent = nullptr);
+
+    void setClosableTabs(bool closable);
+    void setShowAddTab(bool showAdd);
+
+    int count() const { return m_tabs.size(); }
+    int currentIndex() const { return m_currentIndex; }
+    QString tabText(int index) const;
+
+    int addTab(const QString& text);
+    void setTabText(int index, const QString& text);
+    void removeTab(int index);
+    void setCurrentIndex(int index);
+    void clearTabs();
+
+    QSize sizeHint() const override { return QSize(200, 22); }
+
+signals:
+    void currentChanged(int index);
+    void tabCloseRequested(int index);
+    void addTabRequested();
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+
+private:
+    struct TabLayout {
+        QRect tabRect;
+        QRect closeRect;
+    };
+
+    void recomputeLayout() const;
+    void ensureTabVisible(int index);
+    int totalContentWidth() const;
+
+    QStringList m_tabs;
+    int m_currentIndex = -1;
+    bool m_closableTabs = false;
+    bool m_showAddTab = false;
+    int m_scrollX = 0;
+    int m_hoverCloseTab = -1;
+    bool m_hoverAddTab = false;
+
+    mutable QVector<TabLayout> m_layout;
+    mutable QRect m_addTabRect;
+};
+
+// 1:1 GMS 1.4 bottom syntax error bar (shown above the code editor status bar when syntax errors exist).
+// Displays the GMS warning triangle icon + "ERROR at line X pos Y: <message>" and jumps to the error on click.
+class CodeErrorBar : public QWidget {
+    Q_OBJECT
+public:
+    explicit CodeErrorBar(QWidget* parent = nullptr);
+
+    void setErrors(const QVector<GmlSyntaxError>& errors);
+    const QVector<GmlSyntaxError>& errors() const { return m_errors; }
+    bool hasErrors() const { return !m_errors.isEmpty(); }
+    QString displayText() const;
+
+signals:
+    void errorClicked(int line1Based, int column1Based);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    QVector<GmlSyntaxError> m_errors;
+    bool m_hovered = false;
 };
 
 } // namespace gmide

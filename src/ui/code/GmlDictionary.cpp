@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTextStream>
+#include <algorithm>
 
 namespace gmide {
 
@@ -246,7 +247,16 @@ QStringList GmlDictionary::completionWords(ProjectDialect dialect, const Project
         addList(project->sounds.activeNames());
         addList(project->backgrounds.activeNames());
         addList(project->paths.activeNames());
-        addList(project->scripts.activeNames());
+        for (int i = 0; i < project->scripts.slotCount(); ++i) {
+            if (const auto* sc = project->scripts.atSlot(i)) {
+                if (!sc->name.isEmpty()) all.insert(sc->name);
+                if (sc->code.contains(QStringLiteral("#define"))) {
+                    for (const auto& sec : splitScriptDefineTabs(sc->name, sc->code)) {
+                        if (!sec.name.isEmpty()) all.insert(sec.name);
+                    }
+                }
+            }
+        }
         addList(project->shaders.activeNames());
         addList(project->fonts.activeNames());
         addList(project->timelines.activeNames());
@@ -278,6 +288,124 @@ QStringList GmlDictionary::shaderCompletionWords(const QString& shaderType) cons
     QStringList list(all.begin(), all.end());
     list.sort(Qt::CaseInsensitive);
     return list;
+}
+
+static QString extractScriptDocParams(const QString& scriptName, const QString& code) {
+    const QString firstLine = code.section(QLatin1Char('\n'), 0, 0).trimmed();
+    if (!firstLine.startsWith(QStringLiteral("///"))) {
+        return QStringLiteral("()");
+    }
+    const QString doc = firstLine.mid(3).trimmed();
+    const int pOpen = doc.indexOf(QLatin1Char('('));
+    const int pClose = (pOpen >= 0) ? doc.indexOf(QLatin1Char(')'), pOpen) : -1;
+    if (pOpen >= 0 && pClose > pOpen) {
+        const QString head = doc.left(pOpen).trimmed();
+        if (head.isEmpty() || head.compare(scriptName, Qt::CaseInsensitive) == 0) {
+            return doc.mid(pOpen, pClose - pOpen + 1);
+        }
+    }
+    return QStringLiteral("()");
+}
+
+QVector<GmlCompletionItem> GmlDictionary::completionItems(ProjectDialect dialect, const Project* project) const {
+    QHash<QString, GmlCompletionItem> byName;
+    auto put = [&](const QString& name, const QString& kindLabel, const QString& params, CompletionKind kind) {
+        if (name.isEmpty()) return;
+        if (!byName.contains(name)) {
+            byName.insert(name, {name, kindLabel, params, kind});
+        }
+    };
+
+    const DialectData& ds = (dialect == ProjectDialect::GMS14) ? m_gms : m_gm8;
+    for (const QString& fn : ds.functions) {
+        const QString sig = ds.signatures.value(fn);
+        const int p = sig.indexOf(QLatin1Char('('));
+        const QString params = (p >= 0) ? sig.mid(p).trimmed() : QStringLiteral("()");
+        put(fn, QStringLiteral("function"), params, CompletionKind::Function);
+    }
+    for (const QString& v : ds.variables) {
+        put(v, QStringLiteral("variable"), QString(), CompletionKind::Variable);
+    }
+    for (const QString& c : ds.constants) {
+        put(c, QStringLiteral("constant"), QString(), CompletionKind::Constant);
+    }
+    for (const QString& kw : m_gmlKeywords) {
+        put(kw, QStringLiteral("keyword"), QString(), CompletionKind::Keyword);
+    }
+
+    if (project) {
+        for (int i = 0; i < project->scripts.slotCount(); ++i) {
+            if (const auto* sc = project->scripts.atSlot(i)) {
+                if (project->dialect == ProjectDialect::GMS14 && sc->code.contains(QStringLiteral("#define"))) {
+                    for (const auto& sec : splitScriptDefineTabs(sc->name, sc->code)) {
+                        put(sec.name, QStringLiteral("script"),
+                            extractScriptDocParams(sec.name, sec.code), CompletionKind::Script);
+                    }
+                } else {
+                    put(sc->name, QStringLiteral("script"),
+                        extractScriptDocParams(sc->name, sc->code), CompletionKind::Script);
+                }
+            }
+        }
+        for (const auto& ext : project->gmsExtensions) {
+            for (const auto& ef : ext.files) {
+                for (const auto& fn : ef.functions) {
+                    const int p = fn.help.indexOf(QLatin1Char('('));
+                    const QString params = (p >= 0) ? fn.help.mid(p).trimmed() : QStringLiteral("()");
+                    put(fn.name, QStringLiteral("function"), params, CompletionKind::Function);
+                }
+                for (const auto& c : ef.constants) {
+                    put(c.name, QStringLiteral("macro"), QString(), CompletionKind::Macro);
+                }
+            }
+        }
+        for (const auto& m : project->macros) {
+            put(m.name, QStringLiteral("macro"), QString(), CompletionKind::Macro);
+        }
+        auto addRes = [&](const QStringList& names, const QString& label) {
+            for (const QString& n : names) {
+                put(n, label, QString(), CompletionKind::Resource);
+            }
+        };
+        addRes(project->sprites.activeNames(), QStringLiteral("sprite"));
+        addRes(project->sounds.activeNames(), QStringLiteral("sound"));
+        addRes(project->backgrounds.activeNames(), QStringLiteral("background"));
+        addRes(project->paths.activeNames(), QStringLiteral("path"));
+        addRes(project->shaders.activeNames(), QStringLiteral("shader"));
+        addRes(project->fonts.activeNames(), QStringLiteral("font"));
+        addRes(project->timelines.activeNames(), QStringLiteral("timeline"));
+        addRes(project->objects.activeNames(), QStringLiteral("object"));
+        addRes(project->rooms.activeNames(), QStringLiteral("room"));
+    }
+
+    QVector<GmlCompletionItem> out;
+    out.reserve(byName.size());
+    for (auto it = byName.begin(); it != byName.end(); ++it) {
+        out.append(std::move(it.value()));
+    }
+    std::sort(out.begin(), out.end(), [](const GmlCompletionItem& a, const GmlCompletionItem& b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
+QVector<GmlCompletionItem> GmlDictionary::shaderCompletionItems(const QString& shaderType) const {
+    const auto& kws = shaderKeywords(shaderType);
+    const auto& bis = shaderBuiltIns(shaderType);
+    QVector<GmlCompletionItem> out;
+    out.reserve(kws.size() + bis.size());
+    for (const QString& k : kws) {
+        out.append({k, QStringLiteral("keyword"), QString(), CompletionKind::Keyword});
+    }
+    for (const QString& b : bis) {
+        if (!kws.contains(b)) {
+            out.append({b, QStringLiteral("builtin"), QString(), CompletionKind::Function});
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const GmlCompletionItem& a, const GmlCompletionItem& b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+    return out;
 }
 
 QVector<GmlSyntaxError> GmlDictionary::checkSyntax(const QString& code) {

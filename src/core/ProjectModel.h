@@ -328,6 +328,17 @@ struct PathResource {
     double lastChanged = 45000.0;
 };
 
+struct ScriptTabSection {
+    QString name;
+    QString code;
+};
+
+// Splits a GMS 1.4 `.gml` script (with optional `#define <name>` sections) into ordered tabs.
+QVector<ScriptTabSection> splitScriptDefineTabs(const QString& primaryName, const QString& rawCode);
+
+// Composes ordered script tabs back into a single `.gml` string (plain for 1 tab, `#define` blocks for 2+).
+QString composeScriptDefineTabs(const QVector<ScriptTabSection>& tabs);
+
 struct ScriptResource {
     QString name;
     QString code;

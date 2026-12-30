@@ -2,9 +2,86 @@
 
 #include <algorithm>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QUuid>
 
 namespace gmide {
+
+// ============================================================================
+// Multi-script (#define) splitting & composition (exact GMS 1.4 .gml format)
+// ============================================================================
+QVector<ScriptTabSection> splitScriptDefineTabs(const QString& primaryName, const QString& rawCode) {
+    QString norm = rawCode;
+    norm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    norm.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    const QStringList lines = norm.split(QLatin1Char('\n'));
+    bool hasDefine = false;
+    for (const QString& line : lines) {
+        const QString tr = line.trimmed();
+        if (tr.startsWith(QStringLiteral("#define")) &&
+            (tr.size() == 7 || tr[7].isSpace())) {
+            hasDefine = true;
+            break;
+        }
+    }
+
+    QVector<ScriptTabSection> out;
+    if (!hasDefine) {
+        out.append({primaryName, norm});
+        return out;
+    }
+
+    QString curName;
+    QStringList curLines;
+    bool inDefine = false;
+
+    for (const QString& line : lines) {
+        const QString tr = line.trimmed();
+        if (tr.startsWith(QStringLiteral("#define")) &&
+            (tr.size() == 7 || tr[7].isSpace())) {
+            if (inDefine) {
+                out.append({curName.isEmpty() ? primaryName : curName, curLines.join(QLatin1Char('\n'))});
+            } else if (!curLines.isEmpty()) {
+                const QString preamble = curLines.join(QLatin1Char('\n'));
+                if (!preamble.trimmed().isEmpty()) {
+                    out.append({primaryName, preamble});
+                }
+            }
+            const QStringList parts = tr.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+            curName = (parts.size() >= 2) ? parts[1] : QString();
+            curLines.clear();
+            inDefine = true;
+        } else {
+            curLines.append(line);
+        }
+    }
+    if (inDefine) {
+        out.append({curName.isEmpty() ? primaryName : curName, curLines.join(QLatin1Char('\n'))});
+    }
+
+    if (out.isEmpty()) {
+        out.append({primaryName, norm});
+    }
+    return out;
+}
+
+QString composeScriptDefineTabs(const QVector<ScriptTabSection>& tabs) {
+    if (tabs.isEmpty()) {
+        return {};
+    }
+    if (tabs.size() == 1) {
+        return tabs.first().code;
+    }
+    QString out;
+    for (int i = 0; i < tabs.size(); ++i) {
+        if (i > 0) {
+            out += QLatin1Char('\n');
+        }
+        out += QStringLiteral("#define ") + tabs[i].name + QLatin1Char('\n') + tabs[i].code;
+    }
+    return out;
+}
 
 // ============================================================================
 // ResourceTreeNode helpers

@@ -103,10 +103,15 @@ public:
                 advance();
                 continue;
             }
+            const size_t before = m_pos;
             if (StmtNode* s = parseStatement()) {
                 if (s->kind != StmtKind::Empty) {
                     block->stmts.push_back(s);
                 }
+            }
+            if (m_pos == before) {
+                errorAt(peek(), QStringLiteral("Unexpected token"));
+                advance();
             }
         }
         return block;
@@ -156,12 +161,22 @@ private:
 
     void errorAt(const GmlToken& tok, const QString& msg) {
         m_hasError = true;
-        m_diags.append({DiagnosticSeverity::Error, m_resName, tok.line, tok.column, msg});
+        if (m_diags.size() < 64) {
+            m_diags.append({DiagnosticSeverity::Error, m_resName, tok.line, tok.column, msg});
+        }
     }
 
     bool expect(TokenKind k, const char* what) {
         if (match(k)) return true;
-        errorAt(peek(), QStringLiteral("Expected %1").arg(QString::fromLatin1(what)));
+        const GmlToken& tok = peek();
+        if (m_pos > 0 && tok.line != m_tokens[m_pos - 1].line) {
+            const GmlToken& prev = m_tokens[m_pos - 1];
+            GmlToken atPrevEnd = prev;
+            atPrevEnd.column = prev.column + static_cast<int>(prev.lexeme.size());
+            errorAt(atPrevEnd, QStringLiteral("Expected %1").arg(QString::fromLatin1(what)));
+        } else {
+            errorAt(tok, QStringLiteral("Expected %1").arg(QString::fromLatin1(what)));
+        }
         return false;
     }
 
@@ -462,6 +477,7 @@ private:
         case TokenKind::Number:
         case TokenKind::String:
         case TokenKind::LParen:
+        case TokenKind::LBracket:
         case TokenKind::Plus:
         case TokenKind::Minus:
         case TokenKind::Bang:
@@ -531,7 +547,15 @@ private:
             return s;
         }
 
-        errorAt(peek(), QStringLiteral("Expected assignment or function call"));
+        const GmlToken& errTok = peek();
+        if (m_pos > 0 && errTok.line != m_tokens[m_pos - 1].line) {
+            const GmlToken& prev = m_tokens[m_pos - 1];
+            GmlToken atPrevEnd = prev;
+            atPrevEnd.column = prev.column + static_cast<int>(prev.lexeme.size());
+            errorAt(atPrevEnd, QStringLiteral("Assignment operator expected."));
+        } else {
+            errorAt(errTok, QStringLiteral("Assignment operator expected."));
+        }
         if (consumeSemi) skipSemicolons();
         return m_prog.allocStmt(StmtKind::Empty, startTok.line, startTok.column);
     }

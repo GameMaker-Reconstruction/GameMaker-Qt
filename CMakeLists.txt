@@ -16,6 +16,22 @@ set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OPTIONAL_COMPONENTS LinguistTools)
 
+# Work around QTBUG-137687: Qt <= 6.8.3 references legacy -framework AGL via WrapOpenGL::WrapOpenGL,
+# which Apple removed from the macOS 26 / Xcode 26 SDK.
+if(APPLE)
+    foreach(_qt_gl_target IN ITEMS WrapOpenGL::WrapOpenGL Qt6::Gui)
+        if(TARGET ${_qt_gl_target})
+            get_target_property(_gl_libs ${_qt_gl_target} INTERFACE_LINK_LIBRARIES)
+            if(_gl_libs)
+                string(REPLACE "-framework;AGL" "" _gl_libs "${_gl_libs}")
+                string(REPLACE "-framework AGL" "" _gl_libs "${_gl_libs}")
+                list(FILTER _gl_libs EXCLUDE REGEX "^$|(^|/)AGL(\\.framework)?$")
+                set_target_properties(${_qt_gl_target} PROPERTIES INTERFACE_LINK_LIBRARIES "${_gl_libs}")
+            endif()
+        endif()
+    endforeach()
+endif()
+
 qt_standard_project_setup()
 
 # Release binary size & dead-code elimination options

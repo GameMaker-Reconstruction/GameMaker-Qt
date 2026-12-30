@@ -3,6 +3,9 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#if defined(__APPLE__)
+#include <QByteArray>
+#endif
 
 namespace gmide::compiler {
 
@@ -253,7 +256,13 @@ std::vector<GmlToken> GmlLexer::tokenize(std::string_view source,
 
             const std::string_view numStr = source.substr(start, i - start);
             double dval = 0.0;
+#if defined(__APPLE__)
+            // Apple libc++ gates floating-point std::from_chars to macOS 26.0+;
+            // QByteArray::toDouble is locale-independent (C locale) and zero-copy with fromRawData.
+            dval = QByteArray::fromRawData(numStr.data(), static_cast<qsizetype>(numStr.size())).toDouble();
+#else
             std::from_chars(numStr.data(), numStr.data() + numStr.size(), dval);
+#endif
             GmlToken tok;
             tok.kind = TokenKind::Number;
             tok.lexeme = numStr;

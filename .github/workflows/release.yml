@@ -38,21 +38,22 @@ jobs:
           archives: 'qtbase qttools'
           cache: true
 
-      - name: Build LTCG release & package minimal .7z
+      - name: Build LTCG release & stage minimal package
         shell: pwsh
         run: |
-          ./scripts/package_release.ps1 -QtPrefix "$env:Qt6_DIR"
+          ./scripts/package_release.ps1 -QtPrefix "$env:Qt6_DIR" -NoArchive
 
       - name: Smoke-test packaged gm-compiler
         shell: pwsh
         run: |
           ./dist/GameMaker-Qt/gm-compiler.exe --help
 
-      - name: Upload Windows artifact
+      - name: Upload Windows artifact (single clean .zip)
         uses: actions/upload-artifact@v4
         with:
           name: GameMaker-Qt-win64
-          path: dist/GameMaker-Qt-win64.7z
+          path: dist/GameMaker-Qt/
+          compression-level: 9
           if-no-files-found: error
 
   build-linux:
@@ -157,12 +158,16 @@ jobs:
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
-          path: release-assets
-          merge-multiple: true
+          path: raw-artifacts
 
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-assets
+      - name: Assemble release assets & SHA256SUMS.txt
         run: |
+          mkdir -p release-assets
+          mv raw-artifacts/GameMaker-Qt-win64 raw-artifacts/GameMaker-Qt
+          (cd raw-artifacts && zip -9 -r -q ../release-assets/GameMaker-Qt-win64.zip GameMaker-Qt)
+          mv raw-artifacts/GameMaker-Qt-linux-*/*.tar.xz release-assets/
+          mv raw-artifacts/GameMaker-Qt-macos-*/*.dmg release-assets/
+          cd release-assets
           sha256sum * > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt

@@ -4,6 +4,7 @@ param(
     [string]$QtPrefix = "",
     [switch]$SkipBuild,
     [switch]$NoArchive,
+    [switch]$Use7z,
     [switch]$NoRuntime,
     [switch]$AllPlatforms
 )
@@ -177,7 +178,7 @@ if (-not $NoArchive) {
 
     $distParent = Split-Path (Resolve-Path $OutDir).Path -Parent
     $pkgFolderName = Split-Path (Resolve-Path $OutDir).Path -Leaf
-    if ($SevenZip) {
+    if ($Use7z -and $SevenZip) {
         $archivePath = Join-Path $distParent "$pkgFolderName-win64.7z"
         if (Test-Path $archivePath) { Remove-Item $archivePath -Force }
         Write-Host ""
@@ -188,11 +189,22 @@ if (-not $NoArchive) {
         if ($LASTEXITCODE -ne 0) { throw "7z compression failed." }
         $archBytes = (Get-Item $archivePath).Length
         Write-Host ("Archive created: {0} ({1:N2} MB)" -f $archivePath, ($archBytes / 1MB))
+    } elseif ($SevenZip) {
+        $archivePath = Join-Path $distParent "$pkgFolderName-win64.zip"
+        if (Test-Path $archivePath) { Remove-Item $archivePath -Force }
+        Write-Host ""
+        Write-Host "Creating standard ZIP archive (max Deflate via 7z): $archivePath"
+        Push-Location $distParent
+        & $SevenZip a -tzip -mx=9 $archivePath $pkgFolderName | Out-Null
+        Pop-Location
+        if ($LASTEXITCODE -ne 0) { throw "7z zip compression failed." }
+        $archBytes = (Get-Item $archivePath).Length
+        Write-Host ("Archive created: {0} ({1:N2} MB)" -f $archivePath, ($archBytes / 1MB))
     } else {
         $archivePath = Join-Path $distParent "$pkgFolderName-win64.zip"
         if (Test-Path $archivePath) { Remove-Item $archivePath -Force }
         Write-Host ""
-        Write-Host "7-Zip not found; creating ZIP archive: $archivePath"
+        Write-Host "Creating ZIP archive: $archivePath"
         Compress-Archive -Path $OutDir -DestinationPath $archivePath -CompressionLevel Optimal
         $archBytes = (Get-Item $archivePath).Length
         Write-Host ("Archive created: {0} ({1:N2} MB)" -f $archivePath, ($archBytes / 1MB))

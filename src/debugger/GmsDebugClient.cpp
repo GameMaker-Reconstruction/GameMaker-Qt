@@ -126,6 +126,10 @@ void setSocketTimeouts(SocketHandle sock, int recvMs, int sendMs) {
     timeval sv{sendMs / 1000, (sendMs % 1000) * 1000};
     ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rv, sizeof(rv));
     ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &sv, sizeof(sv));
+#ifdef SO_NOSIGPIPE
+    int nosig = 1;
+    ::setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
+#endif
 #endif
 }
 
@@ -135,8 +139,10 @@ bool sendAll(SocketHandle sock, const uint8_t* data, size_t len) {
 #ifdef _WIN32
         const int n = ::send(sock, reinterpret_cast<const char*>(data + sent),
                              static_cast<int>(len - sent), 0);
-#else
+#elif defined(MSG_NOSIGNAL)
         const ssize_t n = ::send(sock, data + sent, len - sent, MSG_NOSIGNAL);
+#else
+        const ssize_t n = ::send(sock, data + sent, len - sent, 0);
 #endif
         if (n <= 0) return false;
         sent += static_cast<size_t>(n);

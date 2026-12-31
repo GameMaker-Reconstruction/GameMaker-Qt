@@ -493,11 +493,25 @@ private:
                 emitVarRead(e);
                 break;
             }
-            // Built-in constants (true, false, pi, self, other, all, noone, global, c_*, vk_*, ...)
+            // Match GMAssetCompiler 1.4 (Class84::method_4 / method_5 / method_6):
+            // standalone `self` and `other` expressions evaluate to the runtime instance ID
+            // (`self.id` / `other.id`), not the raw keyword constants -1 / -2.
+            // (Member-access LHS `self.x` / `other.x` is handled directly in classifyVarTarget.)
+            if (e->text == "self" || e->text == "other") {
+                VarTarget vt;
+                vt.isSimple = true;
+                vt.simpleWho = (e->text == "self") ? VmObjectId::kSelf : VmObjectId::kOther;
+                vt.scope = VmVarScope::Instance;
+                vt.varName = "id";
+                emitSimpleVarRead(vt);
+                break;
+            }
+            // Built-in constants (true, false, pi, all, noone, global, c_*, vk_*, ...)
+            // Match GMS 1.4 (Class103.cs smethod_20 + GML2VM.cs method_27): `true` and `false`
+            // are plain numeric constants (1 / 0, VmType::Int -> VALUE_REAL), NOT VALUE_BOOL.
             double cval = 0.0;
             if (GmlBuiltins::findConstant(e->text, cval)) {
-                const bool isBoolLit = (e->text == "true" || e->text == "false");
-                emitPushNumber(cval, static_cast<int64_t>(cval), false, isBoolLit);
+                emitPushNumber(cval, static_cast<int64_t>(cval), false, false);
                 break;
             }
             // Project resource index (sprites, objects, rooms, fonts, sounds, paths, timelines, backgrounds, scripts, shaders)

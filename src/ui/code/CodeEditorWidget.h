@@ -90,6 +90,9 @@ signals:
     void overwriteModeChanged(bool overwrite);
     void syntaxErrorsChanged(const QVector<GmlSyntaxError>& errors);
     void breakpointToggled(int line1Based);
+    void openResourceRequested(ResourceCategory category,
+                               const QString& resourceName,
+                               const QString& subScriptName = QString());
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -98,6 +101,7 @@ protected:
     void focusOutEvent(QFocusEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
 
 private slots:
@@ -110,6 +114,11 @@ private slots:
 
 private:
     QString wordUnderCursor() const;
+    QString identifierAtViewportPos(const QPoint& pos) const;
+    bool resolveProjectResource(const QString& name,
+                                ResourceCategory& outCategory,
+                                QString& outResourceName,
+                                QString& outSubScriptName) const;
     QTextDocument::FindFlags makeFindFlags(bool caseSensitive, bool wholeWord, bool backward) const;
     int findMatchingBracket(int pos) const;
     QString indentUnit() const;
@@ -150,6 +159,7 @@ private:
     QString m_findHighlightQuery;
     bool m_findCaseSensitive = false;
     bool m_findWholeWord = false;
+    bool m_suppressMiddleRelease = false;
 };
 
 // 1:1 recreation of GMS TScriptForm / TShaderForm / TCodeForm right-side SearchPanel (185px wide)

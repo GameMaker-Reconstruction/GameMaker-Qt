@@ -39,11 +39,16 @@ public:
     int activeTabIndex() const;
     QString tabName(int index) const;
     CodeEditorWidget* tabEditor(int index) const;
+    bool selectTabByName(const QString& tabName);
+    void jumpToSubScriptLine(const QString& subName, int line1Based, int column1Based);
     CodeErrorBar* errorBar() const { return m_errorBar; }
     QString composeCombinedCode() const;
 
 signals:
     void scriptCommitted(const QString& oldName, const ScriptResource& updated);
+    void openResourceRequested(ResourceCategory category,
+                               const QString& resourceName,
+                               const QString& subScriptName = QString());
 
 protected:
     bool validateAndCommit() override;

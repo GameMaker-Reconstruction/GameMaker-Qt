@@ -235,6 +235,19 @@ CodeEditorWidget* ShaderEditorForm::currentEditor() const {
     return (m_tabBar && m_tabBar->currentIndex() == 1) ? m_fragmentEditor : m_vertexEditor;
 }
 
+void ShaderEditorForm::jumpToShaderLine(bool isFragment, int line1Based, int column1Based) {
+    const int tabIdx = isFragment ? 1 : 0;
+    if (m_tabBar) {
+        m_tabBar->setCurrentIndex(tabIdx);
+    }
+    if (m_editorStack) {
+        m_editorStack->setCurrentIndex(tabIdx);
+    }
+    if (auto* ed = currentEditor(); ed && line1Based > 0) {
+        ed->jumpToLineColumn(line1Based, qMax(1, column1Based));
+    }
+}
+
 void ShaderEditorForm::onShaderTypeChanged(int /*index*/) {
     const QString type = m_typeCombo->currentData().toString();
     const CodeLanguage lang = type.startsWith(QStringLiteral("HLSL"), Qt::CaseInsensitive)

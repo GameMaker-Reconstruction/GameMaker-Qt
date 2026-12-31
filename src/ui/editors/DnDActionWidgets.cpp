@@ -581,17 +581,18 @@ QIcon eventDisplayIcon(const ObjectEvent& ev) {
 // Action Description & Skin-Aware Icon Helpers
 // ============================================================================
 QString formatActionDescription(const ActionData& action, ProjectDialect dialect) {
-    // Execute Code (603): shows first /// or // header comment line if present,
-    // otherwise standard "Execute a piece of code" (exact GMS 1.4 / GM 8.1 behavior).
+    // Execute Code (603): shows first /// header comment line if present,
+    // otherwise standard "Execute a piece of code" (exact GMS 1.4 behavior:
+    // only triple-slash /// at the start of line 1 overrides the action caption).
     if (action.libId == 1 && action.id == 603) {
         QString label = QStringLiteral("Execute a piece of code");
         if (!action.arguments.isEmpty()) {
-            const QString firstLine = action.arguments.first().value.section(QLatin1Char('\n'), 0, 0).trimmed();
+            QString firstLine = action.arguments.first().value.section(QLatin1Char('\n'), 0, 0);
+            if (firstLine.endsWith(QLatin1Char('\r'))) {
+                firstLine.chop(1);
+            }
             if (firstLine.startsWith(QStringLiteral("///"))) {
                 const QString c = firstLine.mid(3).trimmed();
-                if (!c.isEmpty()) label = c;
-            } else if (firstLine.startsWith(QStringLiteral("//"))) {
-                const QString c = firstLine.mid(2).trimmed();
                 if (!c.isEmpty()) label = c;
             }
         }

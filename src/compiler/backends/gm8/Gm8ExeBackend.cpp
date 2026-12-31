@@ -1,6 +1,7 @@
 #include "compiler/backends/gm8/Gm8ExeBackend.h"
 #include "compiler/assets/BinaryBuffer.h"
 #include "core/Gm8ExtensionManager.h"
+#include "formats/FontAtlasBaker.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -9,8 +10,6 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
-#include <QFont>
-#include <QFontMetrics>
 #include <QImage>
 #include <QMetaObject>
 #include <QPainter>
@@ -531,186 +530,6 @@ void writeSettingsBitmap(Gm8Writer& w, const QByteArray& rawBytes, int zlibLevel
     }
 
     w.b32(false);
-}
-
-// ============================================================================
-// GM 8.1 Font Atlas Baker (256-glyph table + 1-byte alpha bitmap)
-// Must run on GUI thread (uses QFont / QPainter).
-// ============================================================================
-struct BakedGm8Font {
-    struct Glyph {
-        int32_t x = 0;
-        int32_t y = 0;
-        int32_t w = 0;
-        int32_t h = 0;
-        int32_t shift = 0;
-        int32_t offset = 0;
-    };
-    std::array<Glyph, 256> glyphs{};
-    int32_t atlasW = 16;
-    int32_t atlasH = 16;
-    std::vector<uint8_t> alphaPixels;
-};
-
-int nextPow2Clamped(int v, int minVal = 32, int maxVal = 2048) {
-    int p = minVal;
-    while (p < v && p < maxVal) {
-        p <<= 1;
-    }
-    return std::min(p, maxVal);
-}
-
-BakedGm8Font bakeGm8Font(const FontResource& f) {
-    BakedGm8Font out;
-
-    const int rStart = qBound(0, f.ranges.isEmpty() ? 32 : f.ranges.first().start, 255);
-    const int rEnd = qBound(rStart, f.ranges.isEmpty() ? 127 : f.ranges.first().end, 255);
-
-    QFont qf(f.fontName.isEmpty() ? QStringLiteral("Arial") : f.fontName);
-    qf.setPointSize(qMax(4, f.size));
-    qf.setBold(f.bold);
-    qf.setItalic(f.italic);
-    qf.setStyleStrategy(f.aa > 0 ? QFont::PreferAntialias : QFont::NoAntialias);
-
-    QFontMetrics fm(qf);
-    const int lineHeight = qMax(1, fm.height());
-    const int ascent = fm.ascent();
-
-    struct RasterChar {
-        int code = 0;
-        QImage img;
-        int shift = 0;
-        int offset = 0;
-        int px = 0;
-        int py = 0;
-    };
-
-    std::vector<RasterChar> chars;
-    chars.reserve(static_cast<size_t>(rEnd - rStart + 1));
-
-    for (int c = rStart; c <= rEnd; ++c) {
-        const QChar ch(static_cast<char16_t>(c));
-        const int adv = qMax(1, fm.horizontalAdvance(ch));
-        if (c == 32) {
-            RasterChar rc;
-            rc.code = 32;
-            rc.img = QImage(adv, lineHeight, QImage::Format_ARGB32);
-            rc.img.fill(Qt::transparent);
-            rc.shift = adv;
-            rc.offset = 0;
-            chars.push_back(std::move(rc));
-            continue;
-        }
-
-        const QRect br = fm.boundingRect(ch);
-        const int lb = fm.leftBearing(ch);
-        const int canvasW = qMax(1, qMax(br.width(), adv) + 4);
-        const int canvasH = qMax(1, lineHeight + 2);
-
-        QImage img(canvasW, canvasH, QImage::Format_ARGB32);
-        img.fill(Qt::transparent);
-
-        QPainter p(&img);
-        p.setFont(qf);
-        p.setRenderHint(QPainter::TextAntialiasing, f.aa > 0);
-        p.setPen(Qt::white);
-        const int drawX = (lb < 0) ? -lb : 0;
-        p.drawText(drawX, ascent, QString(ch));
-        p.end();
-
-        int minX = canvasW;
-        int maxX = -1;
-        for (int y = 0; y < lineHeight; ++y) {
-            const auto* row = reinterpret_cast<const QRgb*>(img.constScanLine(y));
-            for (int x = 0; x < canvasW; ++x) {
-                if (qAlpha(row[x]) > 0) {
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                }
-            }
-        }
-
-        RasterChar rc;
-        rc.code = c;
-        rc.shift = adv;
-        if (maxX >= minX) {
-            const int cropW = maxX - minX + 1;
-            rc.img = img.copy(minX, 0, cropW, lineHeight);
-            rc.offset = minX - drawX;
-        } else {
-            rc.img = QImage(1, lineHeight, QImage::Format_ARGB32);
-            rc.img.fill(Qt::transparent);
-            rc.offset = 0;
-        }
-        chars.push_back(std::move(rc));
-    }
-
-    // Shelf pack into <= 2048x2048 power-of-2 atlas
-    constexpr int kPad = 2;
-    int64_t totalArea = 0;
-    int maxGlyphW = 16;
-    for (const auto& rc : chars) {
-        totalArea += static_cast<int64_t>(rc.img.width() + kPad) * (rc.img.height() + kPad);
-        maxGlyphW = qMax(maxGlyphW, rc.img.width() + kPad * 2);
-    }
-
-    int atlasW = nextPow2Clamped(qMax(maxGlyphW, static_cast<int>(std::sqrt(static_cast<double>(totalArea)) * 1.25)));
-    int atlasH = 32;
-
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        int curX = 0;
-        int curY = 0;
-        int rowH = 0;
-        for (auto& rc : chars) {
-            if (curX + rc.img.width() >= atlasW) {
-                curX = 0;
-                curY += rowH + kPad;
-                rowH = 0;
-            }
-            rc.px = curX;
-            rc.py = curY;
-            curX += rc.img.width() + kPad;
-            rowH = qMax(rowH, rc.img.height());
-        }
-        atlasH = nextPow2Clamped(curY + rowH + kPad);
-        if (atlasH <= atlasW * 2 || atlasW >= 2048) {
-            break;
-        }
-        atlasW = std::min(2048, atlasW * 2);
-    }
-
-    out.atlasW = atlasW;
-    out.atlasH = atlasH;
-    out.alphaPixels.assign(static_cast<size_t>(atlasW) * static_cast<size_t>(atlasH), uint8_t(0));
-
-    for (const auto& rc : chars) {
-        if (rc.code < 0 || rc.code >= 256) continue;
-        auto& g = out.glyphs[static_cast<size_t>(rc.code)];
-        g.x = rc.px;
-        g.y = rc.py;
-        g.w = rc.img.width();
-        g.h = rc.img.height();
-        g.shift = rc.shift;
-        g.offset = rc.offset;
-
-        if (rc.code == 32) {
-            continue;
-        }
-        for (int y = 0; y < rc.img.height(); ++y) {
-            const int dy = rc.py + y;
-            if (dy < 0 || dy >= atlasH) continue;
-            const auto* srcRow = reinterpret_cast<const QRgb*>(rc.img.constScanLine(y));
-            uint8_t* dstRow = out.alphaPixels.data() + static_cast<size_t>(dy) * static_cast<size_t>(atlasW);
-            for (int x = 0; x < rc.img.width(); ++x) {
-                const int dx = rc.px + x;
-                if (dx >= 0 && dx < atlasW) {
-                    dstRow[dx] = static_cast<uint8_t>(qAlpha(srcRow[x]));
-                }
-            }
-        }
-    }
-
-    return out;
 }
 
 // ============================================================================
@@ -1445,7 +1264,7 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
     auto bakeAllFonts = [&]() {
         for (int i = 0; i < fontSlotCount; ++i) {
             if (const auto* f = project.fonts.atSlot(i)) {
-                bakedFonts[static_cast<size_t>(i)] = bakeGm8Font(*f);
+                bakedFonts[static_cast<size_t>(i)] = FontAtlasBaker::bakeGm8(*f);
             }
         }
     };
@@ -1639,9 +1458,18 @@ CompileResult Gm8ExeBackend::compile(const Project& project, const CompileOption
         bw.i32(rm->speed);
         bw.b32(rm->persistent);
         bw.u32(rm->bgColor);
-        // bit 0 = showBgColor; bit 1 = !clearViewBackground
+        // bit 0 = showBgColor.
+        // bit 1 polarity differs between GM 8.1 and GM 8.2 (gm82save) compilers:
+        // - GM 8.1 (GameMaker.exe CRoom.SaveToStream): bit 1 = !clearViewBackground
+        // - GM 8.2 (gm82save/src/save_exe.rs:391):     bit 1 =  clearViewBackground (uninverted!)
+        // The GM 8.1/8.2 runner always decodes clearViewBackground = (bgFlags & 2) == 0, so GM 8.2
+        // projects with clear_view=1 (such as renex2-engine) rely on bit 1 being 1 so the runner
+        // does not clear application_surface with window_color at the start of the Draw phase.
         uint32_t bgFlags = rm->showBgColor ? 1u : 0u;
-        if (!rm->clearViewBackground) {
+        const bool setClearViewBit = (project.dialect == ProjectDialect::GM82)
+                                         ? rm->clearViewBackground
+                                         : !rm->clearViewBackground;
+        if (setClearViewBit) {
             bgFlags |= 2u;
         }
         bw.u32(bgFlags);

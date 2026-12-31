@@ -1764,7 +1764,10 @@ void ResourceTreeWidget::onCustomContextMenu(const QPoint& pos) {
         });
 
         if (isGms && categorySupportsAddExisting(cat)) {
-            QAction* addExAct = menu.addAction(tr("Add Existing %1...").arg(typeName));
+            const QString addLabel = (cat == ResourceCategory::Extensions)
+                                         ? tr("&Import extension")
+                                         : tr("Add Existing %1...").arg(typeName);
+            QAction* addExAct = menu.addAction(addLabel);
             connect(addExAct, &QAction::triggered, this, [this, cat, groupTarget]() {
                 emit addExistingResourceRequested(cat, groupTarget);
             });

@@ -2229,6 +2229,10 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
     // Emit GMS 1.4 .yydebug IFF symbol database (WADSaver::method_3 + Class149 exact layout:
     // SCPT, DBGI, INST, LOCL, STRG) whenever debug mode is enabled so GMDebug.exe can map
     // VM bytecode offsets back to GML source lines, breakpoints, and local variables.
+    // On non-debug builds, remove any stale .yydebug next to the output package because
+    // Runner.exe unconditionally auto-loads <gameName>.yydebug if present and crashes with
+    // 0xC0000005 when its code-unit count/layout no longer matches the newly built data file.
+    const QString yydebugPath = QDir(outDir).filePath(gameName + QStringLiteral(".yydebug"));
     if (options.debugMode) {
         IffWriter dbgIff(256 * 1024);
         auto& dbuf = dbgIff.buf();
@@ -2288,11 +2292,18 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         dbgIff.writeStrgChunk();
         dbgIff.endForm();
 
-        const QString yydebugPath = QDir(outDir).filePath(gameName + QStringLiteral(".yydebug"));
         QSaveFile dbgFile(yydebugPath);
         if (dbgFile.open(QIODevice::WriteOnly)) {
             dbgFile.write(reinterpret_cast<const char*>(dbuf.data()), static_cast<qint64>(dbuf.size()));
             dbgFile.commit();
+        }
+    } else {
+        if (QFile::exists(yydebugPath)) {
+            QFile::remove(yydebugPath);
+        }
+        const QString stdYydebug = QDir(outDir).filePath(QStringLiteral("data.yydebug"));
+        if (stdYydebug != yydebugPath && QFile::exists(stdYydebug)) {
+            QFile::remove(stdYydebug);
         }
     }
 

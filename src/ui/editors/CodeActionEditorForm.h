@@ -67,6 +67,11 @@ public:
                           const AppSettings& settings,
                           QWidget* parent = nullptr);
 
+signals:
+    void openResourceRequested(ResourceCategory category,
+                               const QString& resourceName,
+                               const QString& subScriptName = QString());
+
 protected:
     bool validateAndCommit() override;
 
@@ -123,6 +128,8 @@ struct CodeEditorLaunchRequest {
     QPointer<ResourceEditorWindow> parentEditor;
     CodeActionEditorForm::CommitCallback onParentCommit;
     CodeActionEditorForm::LiveOverlayCallback onLiveOverlay;
+    int jumpLine1Based = 0;
+    int jumpColumn1Based = 1;
 };
 
 } // namespace gmide

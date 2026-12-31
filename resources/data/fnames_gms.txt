@@ -530,11 +530,11 @@ debug_mode*
 debug_get_callstack()
 alarm_get(index)
 alarm_set(index,count)
-variable_global_exists(name)&
-variable_global_get(name)&
+variable_global_exists(name)
+variable_global_get(name)
 variable_global_array_get(name,ind)&
 variable_global_array2_get(name,ind1,ind2)&
-variable_global_set(name,value)&
+variable_global_set(name,value)
 variable_global_array_set(name,ind,value)&
 variable_global_array2_set(name,ind1,ind2,value)&
 variable_local_exists(name)&
@@ -1575,7 +1575,6 @@ timeline_add()
 timeline_delete(ind)
 timeline_clear(ind)
 timeline_moment_add(ind,step,codestr)&
-timeline_moment_add_script(ind,step,script)&
 
 // section 9.8
 
@@ -3160,3 +3159,131 @@ draw_skeleton_collision(sprite,animname,frame,x,y,xscale,yscale,rot,colour)
 skeleton_animation_list(sprite, list)
 skeleton_skin_list(sprite, list)
 skeleton_slot_data(sprite, list)
+
+////////////////////////////////////////////////////////////
+// GMS 1.4.9999 runtime-verified additions omitted from original fnames
+// (Excludes g_isGMS2-gated APIs such as gpu_*, matrix_stack_*, draw_light_*, etc.)
+////////////////////////////////////////////////////////////
+
+// Built-in special values & constants
+undefined#
+pointer_null#
+pointer_invalid#
+asset_shader#
+buffer_surface_copy#
+network_avoid_time_wait#
+vertex_usage_texcoord#
+browser_edge#
+browser_android_default#
+os_tvos#
+achievement_challenge_completed#
+achievement_challenge_completed_by_remote#
+achievement_challenge_launched#
+achievement_challenge_list_received#
+achievement_challenge_received#
+achievement_filter_friends_alt#
+achievement_filter_favorites_alt#
+achievement_player_info#
+achievement_purchase_info#
+achievement_msg_result#
+achievement_stat_event#
+
+// Variable reflection (added in GMS 1.4.1763+)
+variable_instance_exists(instance_id,name)
+variable_instance_get(instance_id,name)
+variable_instance_set(instance_id,name,val)
+variable_instance_get_names(instance_id)
+
+// Data structures, CSV, strings & buffer compression
+ds_list_set(id,pos,val)
+ds_map_set(id,key,val)
+load_csv(filename)
+string_hash_to_newline(str)
+buffer_compress(buffer,offset,size)
+buffer_decompress(buffer)
+
+// Display sleep margin
+display_set_sleep_margin(milliseconds)
+display_get_sleep_margin()
+
+// Textures, shaders & vertex format
+texture_get_uvs(texid)
+texture_exists(texid)
+shader_get_name(shader)
+vertex_format_add_texcoord()
+
+// Matrix construction & vertex transform (non-GMS2-gated)
+matrix_build_identity()
+matrix_build_lookat(xfrom,yfrom,zfrom,xto,yto,zto,xup,yup,zup)
+matrix_build_projection_ortho(width,height,znear,zfar)
+matrix_build_projection_perspective(width,height,znear,zfar)
+matrix_build_projection_perspective_fov(fov_y,aspect,znear,zfar)
+matrix_transform_vertex(matrix,x,y,z)
+
+// Sprite collision bbox & precise mode
+sprite_set_bbox(ind,left,top,right,bottom)
+sprite_set_bbox_mode(ind,mode)
+sprite_get_bbox_mode(ind)
+sprite_set_precise(ind,mode)
+sprite_get_precise(ind)
+
+// US / UK spelling aliases supported by GMS 1.4.9999 compiler & runner
+background_color
+background_showcolor
+bm_src_color#
+bm_inv_src_color#
+bm_dest_color#
+bm_inv_dest_color#
+background_create_color(w,h,col)
+color_get_blue(col)
+color_get_green(col)
+color_get_hue(col)
+color_get_red(col)
+color_get_saturation(col)
+color_get_value(col)
+d3d_model_vertex_color(ind,x,y,z,col,alpha)
+d3d_model_vertex_normal_color(ind,x,y,z,nx,ny,nz,col,alpha)
+d3d_model_vertex_normal_texture_color(ind,x,y,z,nx,ny,nz,xtex,ytex,col,alpha)
+d3d_model_vertex_texture_color(ind,x,y,z,xtex,ytex,col,alpha)
+d3d_vertex_color(x,y,z,col,alpha)
+d3d_vertex_normal_color(x,y,z,nx,ny,nz,col,alpha)
+d3d_vertex_normal_texture_color(x,y,z,nx,ny,nz,xtex,ytex,col,alpha)
+d3d_vertex_texture_color(x,y,z,xtex,ytex,col,alpha)
+display_set_gui_maximize(xscale,yscale,xoffset,yoffset)
+dot_product_3d_normalized(x1,y1,z1,x2,y2,z2)
+dot_product_normalized(x1,y1,x2,y2)
+draw_circle_color(x,y,r,col1,col2,outline)
+draw_ellipse_color(x1,y1,x2,y2,col1,col2,outline)
+draw_get_color()
+draw_line_color(x1,y1,x2,y2,col1,col2)
+draw_line_width_color(x1,y1,x2,y2,w,col1,col2)
+draw_point_color(x,y,col1)
+draw_rectangle_color(x1,y1,x2,y2,col1,col2,col3,col4,outline)
+draw_roundrect_color(x1,y1,x2,y2,col1,col2,outline)
+draw_roundrect_color_ext(x1,y1,x2,y2,radiusx,radiusy,col1,col2,outline)
+draw_set_color(col)
+draw_set_color_write_enable(red,green,blue,alpha)
+draw_text_color(x,y,string,c1,c2,c3,c4,alpha)
+draw_text_ext_color(x,y,string,sep,w,c1,c2,c3,c4,alpha)
+draw_text_ext_transformed_color(x,y,string,sep,w,xscale,yscale,angle,c1,c2,c3,c4,alpha)
+draw_text_transformed_color(x,y,string,xscale,yscale,angle,c1,c2,c3,c4,alpha)
+draw_triangle_color(x1,y1,x2,y2,x3,y3,col1,col2,col3,outline)
+draw_vertex_color(x,y,col,alpha)
+draw_vertex_texture_color(x,y,xtex,ytex,col,alpha)
+make_color_hsv(hue,saturation,value)
+make_color_rgb(red,green,blue)
+merge_color(col1,col2,amount)
+part_particles_create_color(ind,x,y,parttype,colour,number)
+part_type_color1(ind,colour1)
+part_type_color2(ind,colour1,colour2)
+part_type_color3(ind,colour1,colour2,colour3)
+part_type_color_hsv(ind,hmin,hmax,smin,smax,vmin,vmax)
+part_type_color_mix(ind,colour1,colour2)
+part_type_color_rgb(ind,rmin,rmax,gmin,gmax,bmin,bmax)
+randomise()
+room_set_background_color(ind,col,show)
+vertex_color(vbuff,colour,alpha)
+vertex_format_add_color()
+window_get_color()
+window_set_color(colour)
+winphone_tile_background_color(colour)

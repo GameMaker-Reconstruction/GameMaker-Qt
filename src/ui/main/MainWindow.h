@@ -3,6 +3,7 @@
 #include "core/AppSettings.h"
 #include "core/ProjectDialect.h"
 #include "core/ProjectModel.h"
+#include "ui/dialogs/SearchInScriptsDialog.h"
 #include "ui/main/ResourceTreeWidget.h"
 
 #include <QMainWindow>
@@ -79,6 +80,7 @@ private slots:
     void onEditMacros();
     void onManageIncludedFiles();
     void onManageConfigurations();
+    void onCheckResourceNames();
     void onCheckAllScripts();
     void onSearchInScripts();
     void onShowAllObjectInfo();
@@ -96,6 +98,8 @@ private:
     bool saveProjectToPath(const QString& path);
     bool prepareProjectForBuild(bool createBackup);
     std::shared_ptr<Project> buildProjectSnapshotForCompile();
+    void openResourceFromCode(ResourceCategory cat, const QString& resourceName, const QString& subScriptName = QString());
+    void openSearchMatch(const ScriptSearchMatch& match);
     void openCodeEditorWindow(const CodeEditorLaunchRequest& req);
     void createProjectBackup(const QString& sourceProjectPath, const QString& tag);
     void cleanupIdeTempDirectories();
@@ -112,6 +116,8 @@ private:
     DialectFeatureProfile m_profile;
     Project m_project;
     bool m_destroying = false;
+    QStringList m_importedExtTempDirs;
+    ScriptSearchOptions m_lastSearchOptions;
 
     // VCLSkin window chrome (active on GMGreen / GMHTML5, hidden on GM8)
     VclTitleBar* m_titleBar = nullptr;

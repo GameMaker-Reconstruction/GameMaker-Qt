@@ -45,6 +45,14 @@ bool WorkspaceWindowManager::focusEditor(const QString& resourceKey) {
     return true;
 }
 
+ResourceEditorWindow* WorkspaceWindowManager::findEditor(const QString& resourceKey) const {
+    const auto it = m_windows.constFind(resourceKey);
+    if (it == m_windows.constEnd()) {
+        return nullptr;
+    }
+    return it->editor.data();
+}
+
 void WorkspaceWindowManager::openEditor(ResourceEditorWindow* editor, const QIcon& icon) {
     if (!editor) {
         return;

@@ -28,6 +28,7 @@ public:
     // Registers and displays an editor window (or focuses existing window for the same resourceKey).
     void openEditor(ResourceEditorWindow* editor, const QIcon& icon);
     bool focusEditor(const QString& resourceKey);
+    ResourceEditorWindow* findEditor(const QString& resourceKey) const;
 
     void cascadeAllWindows();
     void tileAllWindows();

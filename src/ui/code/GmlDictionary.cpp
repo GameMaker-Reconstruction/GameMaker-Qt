@@ -134,11 +134,16 @@ void GmlDictionary::loadFnames(const QString& path, bool isGms) {
         if (line.isEmpty() || line.startsWith(QStringLiteral("//"))) {
             continue;
         }
-        // Strip trailing obsolete / readonly / constant markers
+        // Strip trailing obsolete (&), readonly (*), instance/misc (@/$), and constant (#) markers
         bool isConst = false;
+        bool isObsolete = false;
         while (!line.isEmpty()) {
             const QChar last = line.back();
-            if (last == QLatin1Char('&') || last == QLatin1Char('*') || last == QLatin1Char('@') || last == QLatin1Char('$')) {
+            if (last == QLatin1Char('&')) {
+                isObsolete = true;
+                line.chop(1);
+                line = line.trimmed();
+            } else if (last == QLatin1Char('*') || last == QLatin1Char('@') || last == QLatin1Char('$')) {
                 line.chop(1);
                 line = line.trimmed();
             } else if (last == QLatin1Char('#')) {
@@ -157,8 +162,12 @@ void GmlDictionary::loadFnames(const QString& path, bool isGms) {
         if (paren > 0) {
             const QString name = line.left(paren).trimmed();
             if (!name.isEmpty()) {
-                dst.functions.insert(name);
-                dst.signatures.insert(name, line);
+                if (isObsolete) {
+                    dst.obsolete.insert(name);
+                } else {
+                    dst.functions.insert(name);
+                    dst.signatures.insert(name, line);
+                }
             }
         } else {
             // Strip array brackets if present (e.g. view_xview[0..7])
@@ -167,7 +176,9 @@ void GmlDictionary::loadFnames(const QString& path, bool isGms) {
             if (name.isEmpty() || m_gmlKeywords.contains(name)) {
                 continue;
             }
-            if (isConst) {
+            if (isObsolete) {
+                dst.obsolete.insert(name);
+            } else if (isConst) {
                 dst.constants.insert(name);
             } else {
                 dst.variables.insert(name);
@@ -209,6 +220,10 @@ const QSet<QString>& GmlDictionary::builtInVariables(ProjectDialect dialect) con
 
 const QSet<QString>& GmlDictionary::constants(ProjectDialect dialect) const {
     return (dialect == ProjectDialect::GMS14) ? m_gms.constants : m_gm8.constants;
+}
+
+const QSet<QString>& GmlDictionary::obsoleteSymbols(ProjectDialect dialect) const {
+    return (dialect == ProjectDialect::GMS14) ? m_gms.obsolete : m_gm8.obsolete;
 }
 
 QString GmlDictionary::functionSignature(ProjectDialect dialect, const QString& funcName) const {

@@ -28,6 +28,7 @@ public:
                      QWidget* parent = nullptr);
 
     void applyLiveEditsTo(Project& snapshot) const override;
+    void jumpToShaderLine(bool isFragment, int line1Based, int column1Based);
     void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
     bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
 

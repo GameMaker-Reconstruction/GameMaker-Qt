@@ -92,9 +92,39 @@ add_library(gmide_core STATIC
 target_include_directories(gmide_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gmide_core PUBLIC Qt6::Core Qt6::Gui)
 
+# Public-domain minimal 7-Zip (.7z) C decoder (Igor Pavlov LZMA SDK 24.09) for GMS .gmez extraction
+add_library(gm_lzma STATIC
+    third_party/lzma/7zAlloc.c
+    third_party/lzma/7zArcIn.c
+    third_party/lzma/7zBuf.c
+    third_party/lzma/7zCrc.c
+    third_party/lzma/7zCrcOpt.c
+    third_party/lzma/7zDec.c
+    third_party/lzma/7zStream.c
+    third_party/lzma/Bcj2.c
+    third_party/lzma/Bra.c
+    third_party/lzma/Bra86.c
+    third_party/lzma/CpuArch.c
+    third_party/lzma/Delta.c
+    third_party/lzma/LzmaDec.c
+    third_party/lzma/Lzma2Dec.c
+    third_party/lzma/Ppmd7.c
+    third_party/lzma/Ppmd7Dec.c
+)
+set_target_properties(gm_lzma PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+target_include_directories(gm_lzma PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lzma)
+target_compile_definitions(gm_lzma PRIVATE Z7_PPMD_SUPPORT)
+if(MSVC)
+    target_compile_options(gm_lzma PRIVATE /W0)
+else()
+    target_compile_options(gm_lzma PRIVATE -w)
+endif()
+
 # 4-Format Persistence Backends (.gmk, .gm81, .gm82, .project.gmx)
 add_library(gmide_formats STATIC
     src/formats/IProjectBackend.h
+    src/formats/ArchiveExtractor.h
+    src/formats/ArchiveExtractor.cpp
     src/formats/FontAtlasBaker.h
     src/formats/FontAtlasBaker.cpp
     src/formats/GmkBackend.h
@@ -107,7 +137,10 @@ add_library(gmide_formats STATIC
     src/formats/ProjectIO.cpp
 )
 target_include_directories(gmide_formats PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(gmide_formats PUBLIC gmide_core Qt6::Core Qt6::Gui)
+target_link_libraries(gmide_formats PUBLIC gmide_core Qt6::Core Qt6::Gui PRIVATE gm_lzma)
+if(WIN32)
+    target_link_libraries(gmide_formats PUBLIC gdi32)
+endif()
 
 # Third-party in-process audio codecs from git submodules (libogg + libvorbis + miniaudio)
 set(GM_OGG_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -352,6 +385,10 @@ add_library(gmide_ui STATIC
     src/ui/dialogs/ConfigManagerDialog.cpp
     src/ui/dialogs/ProgressDialog.h
     src/ui/dialogs/ProgressDialog.cpp
+    src/ui/dialogs/SearchInScriptsDialog.h
+    src/ui/dialogs/SearchInScriptsDialog.cpp
+    src/ui/dialogs/ProjectCheckWindows.h
+    src/ui/dialogs/ProjectCheckWindows.cpp
 )
 target_include_directories(gmide_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gmide_ui PUBLIC gmide_core gmide_formats gmide_compiler gmide_skin Qt6::Widgets)

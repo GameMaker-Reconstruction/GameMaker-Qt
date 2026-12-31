@@ -231,6 +231,7 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
         if (m_insLabel) m_insLabel->setText(ovr ? tr("OVR") : tr("INS"));
     });
     connect(m_editor, &CodeEditorWidget::calltipChanged, this, &CodeActionEditorForm::onCalltipChanged);
+    connect(m_editor, &CodeEditorWidget::openResourceRequested, this, &CodeActionEditorForm::openResourceRequested);
     connect(m_editor, &QPlainTextEdit::textChanged, this, [this]() { setDirty(true); });
     connect(&SkinManager::instance(), &SkinManager::skinChanged, this, [this]() {
         m_editor->applyPaletteAndFont(SkinManager::instance().codePalette(), m_settings);
@@ -308,7 +309,11 @@ void CodeActionEditorForm::onProjectResourceRenamed(ResourceCategory cat,
         (*m_ownerTrackedName == oldName || *m_ownerTrackedName == newName)) {
         *m_ownerTrackedName = newName;
         QString t = windowTitle();
-        if (t.endsWith(oldName)) {
+        const QString eventPrefix = QStringLiteral("Event: ") + oldName + QLatin1Char('_');
+        if (t.startsWith(eventPrefix)) {
+            t.replace(7, oldName.size(), newName);
+            setWindowTitle(t);
+        } else if (t.endsWith(oldName)) {
             t.chop(oldName.size());
             t.append(newName);
             setWindowTitle(t);

@@ -4,16 +4,29 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCursor>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QMoveEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QTimer>
 #include <QVBoxLayout>
+#include <QWindow>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace gmide {
 
@@ -84,6 +97,25 @@ CompileForm::CompileForm(QSplitter* dockHostSplitter, QWidget* mainWindow, QWidg
     bodyLay->addWidget(m_tabs, 1);
     outerLay->addWidget(m_bodyHost, 1);
 
+    m_nativeMoveEndTimer = new QTimer(this);
+    m_nativeMoveEndTimer->setSingleShot(true);
+    connect(m_nativeMoveEndTimer, &QTimer::timeout, this, [this]() {
+        if (!m_floating || SkinManager::instance().isDarkSkin()) {
+            hideDockPreview();
+            return;
+        }
+        if (QGuiApplication::mouseButtons() & Qt::LeftButton) {
+            updateDockPreview(QCursor::pos());
+            m_nativeMoveEndTimer->start(100);
+            return;
+        }
+        const QPoint curPos = QCursor::pos();
+        hideDockPreview();
+        if (isPointInDockZone(curPos)) {
+            setFloating(false);
+        }
+    });
+
     refreshHeaderStyle();
 }
 
@@ -153,6 +185,7 @@ void CompileForm::setFloating(bool floating, const QPoint& globalPos) {
     hideDockPreview();
 
     if (m_floating) {
+        m_suppressNativeMove = true;
         const QSize curSz = size().expandedTo(QSize(635, 260));
         setParent(m_mainWindow, Qt::Window);
         m_dockHeader->setVisible(false);
@@ -163,6 +196,7 @@ void CompileForm::setFloating(bool floating, const QPoint& globalPos) {
         m_borderCtrl->applyCurrentSkin();
 
         resize(curSz);
+        m_lastFloatSize = curSz;
         if (!globalPos.isNull()) {
             move(globalPos);
         } else if (m_mainWindow) {
@@ -174,7 +208,14 @@ void CompileForm::setFloating(bool floating, const QPoint& globalPos) {
             raise();
             activateWindow();
         }
+        QTimer::singleShot(0, this, [this]() { m_suppressNativeMove = false; });
     } else {
+        m_nativeSizeMove = false;
+        m_nativeMoved = false;
+        m_floatDragging = false;
+        if (m_nativeMoveEndTimer) {
+            m_nativeMoveEndTimer->stop();
+        }
         if (m_borderCtrl) {
             delete m_borderCtrl;
             m_borderCtrl = nullptr;
@@ -205,22 +246,28 @@ bool CompileForm::isPointInDockZone(const QPoint& globalPos) const {
     }
     const QPoint tl = m_dockHost->mapToGlobal(QPoint(0, 0));
     const QRect hostRect(tl, m_dockHost->size());
-    const QRect dockBand(hostRect.left(), hostRect.bottom() - 90, hostRect.width(), 100);
+    const QRect dockBand(hostRect.left(), hostRect.bottom() - 110, hostRect.width(), 125);
     return dockBand.contains(globalPos);
 }
 
 void CompileForm::updateDockPreview(const QPoint& globalPos) {
     if (isPointInDockZone(globalPos)) {
         if (!m_dockPreview) {
-            m_dockPreview = new QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+            m_dockPreview = new QWidget(
+                nullptr,
+                Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
+            m_dockPreview->setAttribute(Qt::WA_ShowWithoutActivating, true);
             m_dockPreview->setAttribute(Qt::WA_TransparentForMouseEvents, true);
             m_dockPreview->setWindowOpacity(0.35);
-            const QColor accent = SkinManager::instance().colors().accent;
-            m_dockPreview->setStyleSheet(QStringLiteral("background-color: %1; border: 2px solid #FFFFFF;").arg(accent.name()));
         }
+        const QColor accent = SkinManager::instance().colors().accent;
+        m_dockPreview->setStyleSheet(
+            QStringLiteral("background-color: %1; border: 2px solid #FFFFFF;").arg(accent.name()));
         const QPoint tl = m_dockHost->mapToGlobal(QPoint(0, m_dockHost->height() - 150));
         m_dockPreview->setGeometry(tl.x(), tl.y(), m_dockHost->width(), 150);
-        m_dockPreview->show();
+        if (!m_dockPreview->isVisible()) {
+            m_dockPreview->show();
+        }
     } else {
         hideDockPreview();
     }
@@ -246,6 +293,94 @@ void CompileForm::closeEvent(QCloseEvent* event) {
     setUserVisible(false);
 }
 
+void CompileForm::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    if (m_floating) {
+        m_lastFloatSize = event->size();
+        if (m_nativeMoveEndTimer) {
+            m_nativeMoveEndTimer->stop();
+        }
+        hideDockPreview();
+    }
+}
+
+void CompileForm::moveEvent(QMoveEvent* event) {
+    QWidget::moveEvent(event);
+#ifndef Q_OS_WIN
+    // On Linux / macOS under light themes (native WM title bar), detect user drag-to-bottom
+    // via move events (ignoring programmatic moves and resizes) and settle via short timer.
+    if (m_floating && !SkinManager::instance().isDarkSkin() && !m_suppressNativeMove && !isMaximized()) {
+        if (size() == m_lastFloatSize) {
+            updateDockPreview(QCursor::pos());
+            if (m_nativeMoveEndTimer) {
+                m_nativeMoveEndTimer->start(220);
+            }
+        }
+    }
+#endif
+}
+
+bool CompileForm::event(QEvent* event) {
+#ifndef Q_OS_WIN
+    if (event->type() == QEvent::NonClientAreaMouseButtonRelease &&
+        m_floating && !SkinManager::instance().isDarkSkin()) {
+        if (m_nativeMoveEndTimer) {
+            m_nativeMoveEndTimer->stop();
+        }
+        const QPoint curPos = QCursor::pos();
+        hideDockPreview();
+        if (isPointInDockZone(curPos)) {
+            QTimer::singleShot(0, this, [this]() {
+                if (m_floating) setFloating(false);
+            });
+        }
+    }
+#endif
+    return QWidget::event(event);
+}
+
+#ifdef Q_OS_WIN
+bool CompileForm::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
+    if (m_floating && !SkinManager::instance().isDarkSkin() && message) {
+        const MSG* msg = static_cast<const MSG*>(message);
+        switch (msg->message) {
+        case WM_ENTERSIZEMOVE:
+            if (!isMaximized()) {
+                m_nativeSizeMove = true;
+                m_nativeMoved = false;
+            }
+            break;
+        case WM_MOVING:
+            if (!isMaximized()) {
+                m_nativeSizeMove = true;
+                m_nativeMoved = true;
+                updateDockPreview(QCursor::pos());
+            }
+            break;
+        case WM_EXITSIZEMOVE:
+            if (m_nativeSizeMove) {
+                const bool wasMoving = m_nativeMoved;
+                m_nativeSizeMove = false;
+                m_nativeMoved = false;
+                const QPoint curPos = QCursor::pos();
+                hideDockPreview();
+                if (wasMoving && m_floating && isPointInDockZone(curPos)) {
+                    QTimer::singleShot(0, this, [this]() {
+                        if (m_floating) {
+                            setFloating(false);
+                        }
+                    });
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::nativeEvent(eventType, message, result);
+}
+#endif
+
 bool CompileForm::eventFilter(QObject* watched, QEvent* event) {
     // --- Docked header drag-to-float & double-click-to-float ---
     if (watched == m_dockHeader && !m_floating) {
@@ -270,9 +405,13 @@ bool CompileForm::eventFilter(QObject* watched, QEvent* event) {
                 const QPoint targetTopLeft = gpos - QPoint(120, 14);
                 setFloating(true, targetTopLeft);
                 // Seamlessly continue dragging the newly floated window
-                m_floatDragging = true;
-                m_floatDragOffset = gpos - pos();
-                m_floatingTitleBar->grabMouse();
+                if (SkinManager::instance().isDarkSkin()) {
+                    m_floatDragging = true;
+                    m_floatDragOffset = gpos - pos();
+                    m_floatingTitleBar->grabMouse();
+                } else if (QWindow* wh = windowHandle()) {
+                    wh->startSystemMove();
+                }
                 return true;
             }
         } else if (event->type() == QEvent::MouseButtonRelease && m_dockDragPending) {

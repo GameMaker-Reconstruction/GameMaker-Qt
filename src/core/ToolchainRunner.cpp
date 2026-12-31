@@ -417,6 +417,15 @@ void ToolchainRunner::startGmsBuild() {
     QDir().mkpath(m_buildCacheDir);
     QDir().mkpath(m_buildOutputDir);
 
+    // Purge any stale .yydebug files left over from prior Debug (F6) runs so Runner.exe
+    // never auto-loads mismatched debug symbols on a subsequent Run (F5) or Export build.
+    {
+        QDir outDirObj(m_buildOutputDir);
+        for (const QString& dbgName : outDirObj.entryList({QStringLiteral("*.yydebug")}, QDir::Files)) {
+            outDirObj.remove(dbgName);
+        }
+    }
+
     const QString cfgName = m_activeRequest.configName.isEmpty() ? QStringLiteral("Default") : m_activeRequest.configName;
     int mv = 1, iv = 0, rv = 0, bv = 0;
     parseVersionQuad(m_activeRequest.versionString, mv, iv, rv, bv);

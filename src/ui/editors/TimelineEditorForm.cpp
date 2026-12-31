@@ -369,7 +369,7 @@ void TimelineEditorForm::onShowInformation() {
     dlg.exec();
 }
 
-void TimelineEditorForm::launchCodeActionEditor(int actionRow) {
+void TimelineEditorForm::launchCodeActionEditor(int actionRow, int jumpLine1Based, int jumpColumn1Based) {
     if (m_currentMomentIdx < 0 || m_currentMomentIdx >= m_working.moments.size()) return;
     syncCurrentMomentActions();
     const auto& moment = m_working.moments[m_currentMomentIdx];
@@ -387,7 +387,7 @@ void TimelineEditorForm::launchCodeActionEditor(int actionRow) {
 
     CodeEditorLaunchRequest req;
     req.resourceKey = QStringLiteral("code:tl:%1:%2:%3").arg(*trackedName).arg(step).arg(actionRow);
-    req.title = tr("Execute Code: Step %1 in %2").arg(step).arg(tlDisplay);
+    req.title = tr("Event: %1_Step_%2_%3").arg(tlDisplay).arg(step).arg(actionRow + 1);
     req.initialCode = initCode;
     req.initialWhoName = initWho;
     req.showAppliesTo = true;
@@ -414,7 +414,28 @@ void TimelineEditorForm::launchCodeActionEditor(int actionRow) {
             }
         }
     };
+    req.jumpLine1Based = jumpLine1Based;
+    req.jumpColumn1Based = jumpColumn1Based;
     emit openCodeEditorRequested(req);
+}
+
+void TimelineEditorForm::openMomentCodeActionAt(int step, int actionRow, int line1Based, int column1Based) {
+    int targetRow = -1;
+    for (int i = 0; i < m_working.moments.size(); ++i) {
+        if (m_working.moments[i].step == step) {
+            targetRow = i;
+            break;
+        }
+    }
+    if (targetRow < 0) return;
+    m_momentList->setCurrentRow(targetRow);
+    onMomentSelectionChanged(targetRow);
+    if (actionRow >= 0 && actionRow < m_working.moments[targetRow].actions.size()) {
+        const auto& act = m_working.moments[targetRow].actions[actionRow];
+        if (act.libId == 1 && act.id == 603) {
+            launchCodeActionEditor(actionRow, line1Based, column1Based);
+        }
+    }
 }
 
 void TimelineEditorForm::applyCodeActionEdit(int momentStep, int actionRow, const QString& code, const QString& whoName) {

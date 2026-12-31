@@ -69,6 +69,12 @@ struct Gm8ExtensionSymbols {
     QStringList constants;
 };
 
+struct UnpackedGexPackage {
+    Gm8ExtensionPackage package;
+    QByteArray helpFileBytes;
+    QVector<QByteArray> fileBytes; // Decompressed raw file payloads aligned 1:1 with package.files
+};
+
 // ============================================================================
 // Self-contained portable runtime & GM 8.x extension repository manager.
 // All IDE-managed assets live alongside the executable:
@@ -107,6 +113,11 @@ public:
                                  QVector<Gm8ExtensionPackage>& outPackages,
                                  QString* errOut = nullptr,
                                  QString* missingPkgOut = nullptr);
+
+    // Unpack a legacy .gex package in memory (metadata + decompressed file payloads)
+    static bool unpackGexFile(const QString& gexPath,
+                              UnpackedGexPackage& out,
+                              QString* errOut = nullptr);
 
     // Install / import / uninstall in <AppDir>/extensions/
     static bool installGexFile(const QString& gexPath,

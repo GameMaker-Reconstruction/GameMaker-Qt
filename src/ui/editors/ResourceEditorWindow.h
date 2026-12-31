@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QList>
+#include <QPointer>
 #include <QString>
 #include <QWidget>
 
@@ -52,8 +54,16 @@ public:
     // Commits working copy via validateAndCommit() and closes on success.
     bool acceptAndClose();
 
+    // Commits working copy via validateAndCommit() without closing this window.
+    bool commitWithoutClosing();
+
     // Discards any unsaved working edits and closes immediately without prompting.
     void forceCloseWithoutPrompt();
+
+    // Registers a child code/sub-editor owned by this resource editor so closing or
+    // confirming this parent editor commits/closes all its child editors together.
+    void registerChildEditor(ResourceEditorWindow* child);
+    bool hasDirtyChildEditors() const;
 
 signals:
     void dirtyChanged(bool dirty);
@@ -68,11 +78,15 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    bool commitChildEditorsWithoutClosing();
+    void closeChildEditorsWithoutPrompt();
+
     QString m_resourceKey;
     bool m_dirty = false;
     bool m_isCodeEditor = false;
     bool m_skipClosePrompt = false;
     bool m_forceClosing = false;
+    QList<QPointer<ResourceEditorWindow>> m_childEditors;
 };
 
 } // namespace gmide

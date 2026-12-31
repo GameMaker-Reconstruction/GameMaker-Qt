@@ -29,6 +29,11 @@ public:
     static bool loadObjectFile(const QString& xmlPath, ObjectResource& outObject, QString* errorOut = nullptr);
     static bool loadRoomFile(const QString& xmlPath, RoomResource& outRoom, QString* errorOut = nullptr);
     static bool loadExtensionFile(const QString& xmlPath, ExtensionResource& outExt, QString* errorOut = nullptr);
+    static bool importGexExtension(const QString& gexPath,
+                                   const QString& payloadStagingDir,
+                                   const QString& activeConfigName,
+                                   ExtensionResource& outExt,
+                                   QString* errorOut = nullptr);
 };
 
 } // namespace gmide

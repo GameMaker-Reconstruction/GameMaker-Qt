@@ -1549,12 +1549,22 @@ protected:
                 }
                 p.restore();
 
-                // Highlight objects with creation code (Ctrl+Shift+C toggle)
+                // Highlight objects with creation code (GMS 1.4 TRoomForm: red pmMerge + 5px red border)
                 if (m_owner->m_highlightCreationCode && !inst.creationCode.trimmed().isEmpty()) {
                     const QRectF br = instanceWorldRect(m_owner->m_project, inst);
-                    p.setPen(QPen(QColor(255, 220, 0), 1.5 / z));
-                    p.setBrush(QColor(255, 220, 0, 50));
+                    p.save();
+                    p.setCompositionMode(QPainter::CompositionMode_Lighten);
+                    p.setPen(QPen(QColor(255, 0, 0), 5.0 / z));
+                    p.setBrush(QColor(255, 0, 0));
                     p.drawRect(br);
+                    p.restore();
+
+                    // Crisp red outer outline so highlights stay visible even on pure white areas
+                    p.save();
+                    p.setPen(QPen(QColor(255, 0, 0, 220), 1.5 / z));
+                    p.setBrush(Qt::NoBrush);
+                    p.drawRect(br);
+                    p.restore();
                 }
             }
         }
@@ -2329,19 +2339,22 @@ RoomEditorForm::RoomEditorForm(const QString& resourceKey,
     mainSplit->setStretchFactor(1, 1);
     rootLay->addWidget(mainSplit, 1);
 
-    // Keyboard shortcuts matching TRoomForm SpecialKeys
+    // Keyboard shortcuts matching TRoomForm SpecialKeys (scoped to this editor & its children)
     auto bindKey = [&](const QKeySequence& seq, const std::function<void()>& fn) {
         auto* sc = new QShortcut(seq, this);
+        sc->setContext(Qt::WidgetWithChildrenShortcut);
         connect(sc, &QShortcut::activated, this, fn);
     };
     bindKey(QKeySequence::Undo, [this]() { performUndo(); });
     bindKey(QKeySequence::Copy, [this]() { copySelectedInstances(); });
     bindKey(QKeySequence::Paste, [this]() { pasteClipboardInstances(QPoint(m_room.hSnap, m_room.vSnap)); });
-    bindKey(QKeySequence(Qt::Key_G), [this]() {
+    auto toggleGrid = [this]() {
         m_showGrid = !m_showGrid;
-        m_actGrid->setChecked(m_showGrid);
+        if (m_actGrid) m_actGrid->setChecked(m_showGrid);
         refreshCanvasAndMinimap();
-    });
+    };
+    bindKey(QKeySequence(Qt::Key_G), toggleGrid);
+    bindKey(QKeySequence(Qt::CTRL | Qt::Key_G), toggleGrid);
     bindKey(QKeySequence(Qt::CTRL | Qt::Key_A), [this]() {
         m_selectedInstances.clear();
         for (int i = 0; i < m_room.instances.size(); ++i) m_selectedInstances.insert(i);
@@ -2349,10 +2362,16 @@ RoomEditorForm::RoomEditorForm(const QString& resourceKey,
         refreshObjectTabInspector();
         refreshCanvasAndMinimap();
     });
-    bindKey(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C), [this]() {
+    auto toggleHighlightCreationCode = [this]() {
         m_highlightCreationCode = !m_highlightCreationCode;
+        if (m_actHighlightCreationCode) {
+            QSignalBlocker blk(m_actHighlightCreationCode);
+            m_actHighlightCreationCode->setChecked(m_highlightCreationCode);
+        }
         refreshCanvasAndMinimap();
-    });
+    };
+    bindKey(QKeySequence(Qt::Key_C), toggleHighlightCreationCode);
+    bindKey(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C), toggleHighlightCreationCode);
 
     loadUiFromModel();
     setDirty(false);
@@ -2484,6 +2503,10 @@ void RoomEditorForm::buildToolbar() {
     m_actShowViews = addShowToggle(tr("Show Views"), m_showViews, [this](bool v) { m_showViews = v; refreshCanvasAndMinimap(); });
     m_actShowInvisible = addShowToggle(tr("Show Invisible Objects"), m_showInvisible, [this](bool v) { m_showInvisible = v; refreshCanvasAndMinimap(); });
     m_actShowCreationTip = addShowToggle(tr("Show Creation Code ToolTip"), m_showCreationTooltip, [this](bool v) { m_showCreationTooltip = v; });
+    m_actHighlightCreationCode = addShowToggle(tr("Highlight Objects with Creation Code\tC"), m_highlightCreationCode, [this](bool v) {
+        m_highlightCreationCode = v;
+        refreshCanvasAndMinimap();
+    });
     m_actShowNoSprite = addShowToggle(tr("Show Objects with no sprites"), m_showNoSprite, [this](bool v) { m_showNoSprite = v; refreshCanvasAndMinimap(); });
     m_actShowIsoGrid = addShowToggle(tr("Show Isometric Grid"), m_room.isometric, [this](bool v) {
         m_room.isometric = v;
@@ -2871,7 +2894,7 @@ void RoomEditorForm::buildSettingsTab(QWidget* page) {
         QStringLiteral("TRoomForm_RoomForm_TPanel_Panel1_TScrollBox_ScrollBox3_TPageControl_TabPages_"
                        "TTabSheet_TabSettings_TPanel_Panel8_TBitBtn_CodeBtn_Glyph_Data.png"));
     if (!codeGlyph.isNull()) codeBtn->setIcon(codeGlyph);
-    connect(codeBtn, &QPushButton::clicked, this, &RoomEditorForm::onEditRoomCreationCode);
+    connect(codeBtn, &QPushButton::clicked, this, [this]() { onEditRoomCreationCode(); });
 
     if (m_profile.hasPhysics) {
         auto* orderBtn = new QPushButton(tr("Instance Order"), page);
@@ -3776,7 +3799,7 @@ void RoomEditorForm::onChooseViewFollowObject() {
     menu->deleteLater();
 }
 
-void RoomEditorForm::onEditRoomCreationCode() {
+void RoomEditorForm::onEditRoomCreationCode(int jumpLine1Based, int jumpColumn1Based) {
     if (!m_trackedName) m_trackedName = std::make_shared<QString>(m_originalName);
     const QString rmDisplay = m_nameEdit->text().trimmed().isEmpty() ? m_room.name : m_nameEdit->text().trimmed();
     QPointer<RoomEditorForm> self(this);
@@ -3803,7 +3826,13 @@ void RoomEditorForm::onEditRoomCreationCode() {
             rm->creationCode = code;
         }
     };
+    req.jumpLine1Based = jumpLine1Based;
+    req.jumpColumn1Based = jumpColumn1Based;
     emit openCodeEditorRequested(req);
+}
+
+void RoomEditorForm::openRoomCreationCodeAt(int line1Based, int column1Based) {
+    onEditRoomCreationCode(line1Based, column1Based);
 }
 
 void RoomEditorForm::onOpenInstanceOrder() {
@@ -4170,7 +4199,7 @@ void RoomEditorForm::showTileContextMenu(const QPoint& globalPos, const QPoint& 
     menu.exec(globalPos);
 }
 
-void RoomEditorForm::editInstanceCreationCode(int instIdx) {
+void RoomEditorForm::editInstanceCreationCode(int instIdx, int jumpLine1Based, int jumpColumn1Based) {
     if (instIdx < 0 || instIdx >= m_room.instances.size()) return;
     if (!m_trackedName) m_trackedName = std::make_shared<QString>(m_originalName);
     const auto& inst = m_room.instances[instIdx];
@@ -4211,7 +4240,18 @@ void RoomEditorForm::editInstanceCreationCode(int instIdx) {
             }
         }
     };
+    req.jumpLine1Based = jumpLine1Based;
+    req.jumpColumn1Based = jumpColumn1Based;
     emit openCodeEditorRequested(req);
+}
+
+void RoomEditorForm::openInstanceCreationCodeAt(quint32 instanceId, int line1Based, int column1Based) {
+    for (int i = 0; i < m_room.instances.size(); ++i) {
+        if (m_room.instances[i].id == instanceId) {
+            editInstanceCreationCode(i, line1Based, column1Based);
+            return;
+        }
+    }
 }
 
 void RoomEditorForm::editInstanceProperties(int instIdx) {

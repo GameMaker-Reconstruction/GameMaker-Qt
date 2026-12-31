@@ -118,6 +118,8 @@ public:
     void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
     bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
     void onProjectResourceUpdated(ResourceCategory cat, const QString& name) override;
+    void openRoomCreationCodeAt(int line1Based, int column1Based);
+    void openInstanceCreationCodeAt(quint32 instanceId, int line1Based, int column1Based);
 
 signals:
     void roomCommitted(const QString& oldName, const RoomResource& updatedRoom);
@@ -174,7 +176,7 @@ private:
     void onChooseActiveTileset();
     void onChooseBackgroundResource();
     void onChooseViewFollowObject();
-    void onEditRoomCreationCode();
+    void onEditRoomCreationCode(int jumpLine1Based = 0, int jumpColumn1Based = 1);
     void onOpenInstanceOrder();
     void onClearRoom();
     void onShiftRoom();
@@ -183,7 +185,7 @@ private:
 
     void showInstanceContextMenu(const QPoint& globalPos, const QPoint& roomPos, int hitIdx);
     void showTileContextMenu(const QPoint& globalPos, const QPoint& roomPos, int hitIdx);
-    void editInstanceCreationCode(int instIdx);
+    void editInstanceCreationCode(int instIdx, int jumpLine1Based = 0, int jumpColumn1Based = 1);
     void editInstanceProperties(int instIdx);
     void editTileProperties(int tileIdx);
     void copySelectedInstances();
@@ -245,6 +247,7 @@ private:
     QAction* m_actShowViews = nullptr;
     QAction* m_actShowInvisible = nullptr;
     QAction* m_actShowCreationTip = nullptr;
+    QAction* m_actHighlightCreationCode = nullptr;
     QAction* m_actShowNoSprite = nullptr;
     QAction* m_actShowIsoGrid = nullptr;
 

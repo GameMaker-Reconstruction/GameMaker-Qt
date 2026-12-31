@@ -53,6 +53,7 @@ public:
     const QSet<QString>& functions(ProjectDialect dialect) const;
     const QSet<QString>& builtInVariables(ProjectDialect dialect) const;
     const QSet<QString>& constants(ProjectDialect dialect) const;
+    const QSet<QString>& obsoleteSymbols(ProjectDialect dialect) const;
 
     // Returns full signature e.g. "draw_sprite_ext(sprite,subimg,x,y,xscale,yscale,rot,colour,alpha)"
     QString functionSignature(ProjectDialect dialect, const QString& funcName) const;
@@ -83,6 +84,7 @@ private:
         QHash<QString, QString> signatures;
         QSet<QString> variables;
         QSet<QString> constants;
+        QSet<QString> obsolete;
     };
 
     bool m_loaded = false;

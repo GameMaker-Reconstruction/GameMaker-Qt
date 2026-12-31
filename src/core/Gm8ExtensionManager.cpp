@@ -593,6 +593,94 @@ bool Gm8ExtensionManager::resolveRecursive(const QStringList& requestedNames,
     return true;
 }
 
+bool Gm8ExtensionManager::unpackGexFile(const QString& gexPath,
+                                        UnpackedGexPackage& out,
+                                        QString* errOut) {
+    out = UnpackedGexPackage{};
+    QFile f(gexPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (errOut) *errOut = QStringLiteral("Unable to open .gex file: %1").arg(gexPath);
+        return false;
+    }
+    QByteArray data = f.readAll();
+    if (data.size() < 16) {
+        if (errOut) *errOut = QStringLiteral("Invalid .gex package (file too small).");
+        return false;
+    }
+
+    uint32_t magic = 0;
+    uint32_t ver = 0;
+    int32_t seed = 0;
+    std::memcpy(&magic, data.constData() + 0, 4);
+    std::memcpy(&ver, data.constData() + 4, 4);
+    std::memcpy(&seed, data.constData() + 8, 4);
+    magic = qFromLittleEndian(magic);
+    ver = qFromLittleEndian(ver);
+    seed = qFromLittleEndian(seed);
+
+    if (magic != 1234321u || ver != 701u) {
+        if (errOut) {
+            *errOut = QStringLiteral("Invalid .gex header (magic=%1, version=%2; expected 1234321 / 701).")
+                          .arg(magic)
+                          .arg(ver);
+        }
+        return false;
+    }
+
+    // Exact sub_713A88: decrypt from offset 12 + 1 = 13
+    const GexCipherTables decTables = makeGexCipherTables(seed);
+    applyTableInPlace(data, 13, decTables.dec);
+
+    GedReader r(data, 12);
+    if (!parseGedStream(r, out.package, errOut)) {
+        return false;
+    }
+    if (out.package.name.trimmed().isEmpty()) {
+        out.package.name = QFileInfo(gexPath).completeBaseName();
+    }
+
+    if (out.package.includeHelp) {
+        const QByteArray helpZlib = r.lenBytes();
+        if (!r.ok()) {
+            if (errOut) *errOut = QStringLiteral("Truncated help stream in .gex package.");
+            return false;
+        }
+        if (!helpZlib.isEmpty()) {
+            bool zok = false;
+            out.helpFileBytes = zlibDecompressRaw(helpZlib, &zok);
+            if (!zok) {
+                if (errOut) *errOut = QStringLiteral("Failed decompressing help file in .gex package.");
+                return false;
+            }
+        }
+    }
+
+    out.fileBytes.reserve(out.package.files.size());
+    for (int i = 0; i < out.package.files.size(); ++i) {
+        const QByteArray z = r.lenBytes();
+        if (!r.ok()) {
+            if (errOut) *errOut = QStringLiteral("Truncated file #%1 stream in .gex package.").arg(i);
+            return false;
+        }
+        if (z.isEmpty()) {
+            out.fileBytes.append(QByteArray());
+        } else {
+            bool zok = false;
+            QByteArray raw = zlibDecompressRaw(z, &zok);
+            if (!zok) {
+                if (errOut) {
+                    *errOut = QStringLiteral("Failed decompressing file '%1' in .gex package.")
+                                  .arg(out.package.files[i].filename);
+                }
+                return false;
+            }
+            out.fileBytes.append(std::move(raw));
+        }
+    }
+
+    return true;
+}
+
 bool Gm8ExtensionManager::installGexFile(const QString& gexPath,
                                          QString* installedNameOut,
                                          QString* errOut,

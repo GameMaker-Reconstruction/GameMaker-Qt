@@ -4,10 +4,13 @@
 #include <QWidget>
 
 class QLabel;
+class QMoveEvent;
 class QPlainTextEdit;
 class QPushButton;
+class QResizeEvent;
 class QSplitter;
 class QTabWidget;
+class QTimer;
 
 namespace gmide {
 
@@ -46,7 +49,13 @@ signals:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void moveEvent(QMoveEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    bool event(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
+#ifdef Q_OS_WIN
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
+#endif
 
 private:
     bool isPointInDockZone(const QPoint& globalPos) const;
@@ -80,6 +89,13 @@ private:
     QPoint m_dockDragStartGlobal;
     bool m_floatDragging = false;
     QPoint m_floatDragOffset;
+
+    // Native OS title-bar drag-to-redock tracking (used in light themes)
+    bool m_nativeSizeMove = false;
+    bool m_nativeMoved = false;
+    bool m_suppressNativeMove = false;
+    QSize m_lastFloatSize;
+    QTimer* m_nativeMoveEndTimer = nullptr;
 };
 
 } // namespace gmide

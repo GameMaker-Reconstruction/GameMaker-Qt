@@ -2608,11 +2608,218 @@ void CodeEditorWidget::hideEvent(QHideEvent* event) {
     QPlainTextEdit::hideEvent(event);
 }
 
+QString CodeEditorWidget::identifierAtViewportPos(const QPoint& pos) const {
+    const QTextCursor tc = cursorForPosition(pos);
+    const QTextBlock blk = tc.block();
+    if (!blk.isValid() || !blk.isVisible()) {
+        return {};
+    }
+
+    const QRectF blkRect = blockBoundingGeometry(blk).translated(contentOffset());
+    if (pos.y() < blkRect.top() || pos.y() > blkRect.bottom()) {
+        return {};
+    }
+
+    const QString line = blk.text();
+    if (line.isEmpty()) {
+        return {};
+    }
+
+    const int col = qBound(0, tc.positionInBlock(), line.size());
+    int hitIdx = -1;
+    if (col < line.size() && isIdentWordChar(line[col])) {
+        hitIdx = col;
+    } else if (col > 0 && isIdentWordChar(line[col - 1])) {
+        hitIdx = col - 1;
+    }
+    if (hitIdx < 0) {
+        return {};
+    }
+
+    int start = hitIdx;
+    while (start > 0 && isIdentWordChar(line[start - 1])) {
+        --start;
+    }
+    int end = hitIdx + 1;
+    while (end < line.size() && isIdentWordChar(line[end])) {
+        ++end;
+    }
+
+    // Valid GML resource identifiers start with a letter or underscore
+    if (line[start].isDigit()) {
+        return {};
+    }
+
+    // Verify the click actually fell within the word's visual pixel bounds (not past EOL or on adjacent punctuation)
+    QTextCursor cStart(blk);
+    cStart.setPosition(blk.position() + start);
+    QTextCursor cEnd(blk);
+    cEnd.setPosition(blk.position() + end);
+    const QRect rStart = cursorRect(cStart);
+    const QRect rEnd = cursorRect(cEnd);
+    if (pos.x() < rStart.left() || pos.x() > rEnd.left()) {
+        return {};
+    }
+
+    return line.mid(start, end - start);
+}
+
+bool CodeEditorWidget::resolveProjectResource(const QString& name,
+                                              ResourceCategory& outCategory,
+                                              QString& outResourceName,
+                                              QString& outSubScriptName) const {
+    if (!m_project || m_language != CodeLanguage::Gml || name.isEmpty()) {
+        return false;
+    }
+    outSubScriptName.clear();
+
+    if (m_project->scripts.findByName(name)) {
+        outCategory = ResourceCategory::Scripts;
+        outResourceName = name;
+        outSubScriptName = name;
+        return true;
+    }
+    if (m_project->objects.findByName(name)) {
+        outCategory = ResourceCategory::Objects;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->sprites.findByName(name)) {
+        outCategory = ResourceCategory::Sprites;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->sounds.findByName(name)) {
+        outCategory = ResourceCategory::Sounds;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->backgrounds.findByName(name)) {
+        outCategory = ResourceCategory::Backgrounds;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->paths.findByName(name)) {
+        outCategory = ResourceCategory::Paths;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->shaders.findByName(name)) {
+        outCategory = ResourceCategory::Shaders;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->fonts.findByName(name)) {
+        outCategory = ResourceCategory::Fonts;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->timelines.findByName(name)) {
+        outCategory = ResourceCategory::Timelines;
+        outResourceName = name;
+        return true;
+    }
+    if (m_project->rooms.findByName(name)) {
+        outCategory = ResourceCategory::Rooms;
+        outResourceName = name;
+        return true;
+    }
+
+    // GMS 1.4 `#define <subScript>` sub-scripts inside multi-tab scripts
+    if (m_project->dialect == ProjectDialect::GMS14) {
+        for (int i = 0; i < m_project->scripts.slotCount(); ++i) {
+            const auto* sc = m_project->scripts.atSlot(i);
+            if (!sc || !sc->code.contains(QStringLiteral("#define")) || !sc->code.contains(name)) {
+                continue;
+            }
+            const auto tabs = splitScriptDefineTabs(sc->name, sc->code);
+            for (const auto& sec : tabs) {
+                if (sec.name == name) {
+                    outCategory = ResourceCategory::Scripts;
+                    outResourceName = sc->name;
+                    outSubScriptName = sec.name;
+                    return true;
+                }
+            }
+        }
+    }
+
+    // GM 8.x Triggers (by trigger name or constantName)
+    if (m_project->triggers.findByName(name)) {
+        outCategory = ResourceCategory::Triggers;
+        outResourceName = name;
+        return true;
+    }
+    for (int i = 0; i < m_project->triggers.slotCount(); ++i) {
+        if (const auto* tr = m_project->triggers.atSlot(i); tr && tr->constantName == name) {
+            outCategory = ResourceCategory::Triggers;
+            outResourceName = tr->name;
+            return true;
+        }
+    }
+
+    // GMS 1.4 Extensions
+    for (const auto& ext : m_project->gmsExtensions) {
+        if (ext.name == name) {
+            outCategory = ResourceCategory::Extensions;
+            outResourceName = ext.name;
+            return true;
+        }
+    }
+
+    // Project-defined Macros / GM8 Constants
+    for (const auto& m : m_project->macros) {
+        if (m.name == name) {
+            outCategory = ResourceCategory::Macros;
+            outResourceName = QStringLiteral("__ALL__");
+            return true;
+        }
+    }
+    for (const auto& cfg : m_project->gmsConfigs) {
+        if (cfg.name != m_project->activeConfigName) {
+            continue;
+        }
+        for (const auto& m : cfg.configMacros) {
+            if (m.name == name) {
+                outCategory = ResourceCategory::Macros;
+                outResourceName = cfg.name;
+                return true;
+            }
+        }
+        break;
+    }
+
+    return false;
+}
+
 void CodeEditorWidget::mousePressEvent(QMouseEvent* event) {
     if (m_completionPopup && m_completionPopup->isVisible()) {
         m_completionPopup->hide();
     }
+    if (event->button() == Qt::MiddleButton) {
+        const QString word = identifierAtViewportPos(event->position().toPoint());
+        if (!word.isEmpty()) {
+            ResourceCategory cat{};
+            QString resName;
+            QString subScript;
+            if (resolveProjectResource(word, cat, resName, subScript)) {
+                m_suppressMiddleRelease = true;
+                event->accept();
+                emit openResourceRequested(cat, resName, subScript);
+                return;
+            }
+        }
+    }
     QPlainTextEdit::mousePressEvent(event);
+}
+
+void CodeEditorWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton && m_suppressMiddleRelease) {
+        m_suppressMiddleRelease = false;
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::mouseReleaseEvent(event);
 }
 
 void CodeEditorWidget::wheelEvent(QWheelEvent* event) {

@@ -28,6 +28,7 @@ public:
     void applyLiveEditsTo(Project& snapshot) const override;
     QString resolvedLiveName(const Project& snapshot) const;
     void applyCodeActionEdit(int momentStep, int actionRow, const QString& code, const QString& whoName);
+    void openMomentCodeActionAt(int step, int actionRow, int line1Based, int column1Based);
     void onProjectResourceRenamed(ResourceCategory cat, const QString& oldName, const QString& newName) override;
     bool onProjectResourceDeleted(ResourceCategory cat, const QString& name) override;
 
@@ -57,7 +58,7 @@ private slots:
 
 private:
     void syncCurrentMomentActions();
-    void launchCodeActionEditor(int actionRow);
+    void launchCodeActionEditor(int actionRow, int jumpLine1Based = 0, int jumpColumn1Based = 1);
 
     std::shared_ptr<QString> m_trackedName;
     void sortAndRefreshMoments(int selectStep = -1);

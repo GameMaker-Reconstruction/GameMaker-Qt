@@ -1027,7 +1027,9 @@ ProjectIoResult GmkBackend::load(const QString& path, Project& outProject, const
             rm.speed = br.i32();
             rm.persistent = br.b32();
             rm.bgColor = br.u32();
-            rm.showBgColor = br.b32();
+            const quint32 bgFlags = br.u32();
+            rm.showBgColor = (bgFlags & 1u) != 0;
+            rm.clearViewBackground = (bgFlags & 2u) == 0;
             rm.creationCode = br.str();
 
             const quint32 bgCnt = br.u32();
@@ -1735,7 +1737,11 @@ ProjectIoResult GmkBackend::save(const QString& path, const Project& project, co
                 bw.i32(rm->speed);
                 bw.b32(rm->persistent);
                 bw.u32(rm->bgColor);
-                bw.b32(rm->showBgColor);
+                quint32 bgFlags = rm->showBgColor ? 1u : 0u;
+                if (!rm->clearViewBackground) {
+                    bgFlags |= 2u;
+                }
+                bw.u32(bgFlags);
                 bw.str(rm->creationCode);
 
                 bw.u32(8);

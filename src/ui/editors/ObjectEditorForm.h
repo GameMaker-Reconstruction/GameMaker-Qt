@@ -51,6 +51,13 @@ public:
                              int actionRow,
                              const QString& code,
                              const QString& whoName);
+    void openEventCodeActionAt(int eventType,
+                               int eventNumb,
+                               const QString& eventObjName,
+                               const QString& triggerName,
+                               int actionRow,
+                               int line1Based,
+                               int column1Based);
 
 signals:
     void objectCommitted(const QString& oldName, const ObjectResource& updated);
@@ -87,7 +94,7 @@ private:
     void refreshEventList(int selectRow = -1);
     void syncCurrentEventActionsFromWidget();
     int findEventIndex(const ObjectEvent& ev) const;
-    void launchCodeActionEditor(int actionRow);
+    void launchCodeActionEditor(int actionRow, int jumpLine1Based = 0, int jumpColumn1Based = 1);
 
     QString m_originalName;
     std::shared_ptr<QString> m_trackedName;

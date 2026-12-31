@@ -305,6 +305,7 @@ CodeEditorWidget* ScriptEditorForm::createTabEditor(const QString& initialCode) 
             m_errorBar->setErrors(errs);
         }
     });
+    connect(ed, &CodeEditorWidget::openResourceRequested, this, &ScriptEditorForm::openResourceRequested);
     connect(ed, &QPlainTextEdit::textChanged, this, [this]() {
         if (!m_syncingTab) setDirty(true);
     });
@@ -367,6 +368,34 @@ QString ScriptEditorForm::tabName(int index) const {
 
 CodeEditorWidget* ScriptEditorForm::tabEditor(int index) const {
     return (index >= 0 && index < m_tabs.size()) ? m_tabs[index].editor : nullptr;
+}
+
+bool ScriptEditorForm::selectTabByName(const QString& tabName) {
+    if (tabName.isEmpty()) return false;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        if (m_tabs[i].name.trimmed() == tabName) {
+            if (m_isGms && m_tabBar) {
+                if (m_tabBar->currentIndex() != i) {
+                    m_tabBar->setCurrentIndex(i);
+                } else {
+                    onCurrentTabChanged(i);
+                }
+            } else {
+                onCurrentTabChanged(i);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void ScriptEditorForm::jumpToSubScriptLine(const QString& subName, int line1Based, int column1Based) {
+    if (!subName.isEmpty()) {
+        selectTabByName(subName);
+    }
+    if (auto* ed = currentEditor(); ed && line1Based > 0) {
+        ed->jumpToLineColumn(line1Based, qMax(1, column1Based));
+    }
 }
 
 CodeEditorWidget* ScriptEditorForm::currentEditor() const {

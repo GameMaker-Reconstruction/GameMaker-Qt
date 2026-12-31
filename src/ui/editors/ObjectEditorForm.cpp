@@ -777,7 +777,7 @@ void ObjectEditorForm::onEventsContextMenu(const QPoint& pos) {
     menu.exec(m_eventList->viewport()->mapToGlobal(pos));
 }
 
-void ObjectEditorForm::launchCodeActionEditor(int actionRow) {
+void ObjectEditorForm::launchCodeActionEditor(int actionRow, int jumpLine1Based, int jumpColumn1Based) {
     if (m_currentEventIdx < 0 || m_currentEventIdx >= m_working.events.size()) return;
     syncCurrentEventActionsFromWidget();
     const auto& ev = m_working.events[m_currentEventIdx];
@@ -803,7 +803,7 @@ void ObjectEditorForm::launchCodeActionEditor(int actionRow) {
                           .arg(evNumb)
                           .arg(evObjName, trigName)
                           .arg(actionRow);
-    req.title = tr("Information: %1 in %2").arg(evLabel, objDisplay);
+    req.title = tr("Event: %1_%2_%3").arg(objDisplay, evLabel).arg(actionRow + 1);
     req.initialCode = initCode;
     req.initialWhoName = initWho;
     req.showAppliesTo = true;
@@ -832,7 +832,36 @@ void ObjectEditorForm::launchCodeActionEditor(int actionRow) {
             }
         }
     };
+    req.jumpLine1Based = jumpLine1Based;
+    req.jumpColumn1Based = jumpColumn1Based;
     emit openCodeEditorRequested(req);
+}
+
+void ObjectEditorForm::openEventCodeActionAt(int eventType,
+                                             int eventNumb,
+                                             const QString& eventObjName,
+                                             const QString& triggerName,
+                                             int actionRow,
+                                             int line1Based,
+                                             int column1Based) {
+    int targetEventRow = -1;
+    for (int i = 0; i < m_working.events.size(); ++i) {
+        const auto& e = m_working.events[i];
+        if (e.eventType == eventType && e.eventNumb == eventNumb &&
+            e.eventObjName == eventObjName && e.triggerName == triggerName) {
+            targetEventRow = i;
+            break;
+        }
+    }
+    if (targetEventRow < 0) return;
+    m_eventList->setCurrentRow(targetEventRow);
+    onEventSelectionChanged(targetEventRow);
+    if (actionRow >= 0 && actionRow < m_working.events[targetEventRow].actions.size()) {
+        const auto& act = m_working.events[targetEventRow].actions[actionRow];
+        if (act.libId == 1 && act.id == 603) {
+            launchCodeActionEditor(actionRow, line1Based, column1Based);
+        }
+    }
 }
 
 void ObjectEditorForm::applyCodeActionEdit(int eventType,

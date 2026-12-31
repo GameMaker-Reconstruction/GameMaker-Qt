@@ -3,14 +3,17 @@
 #include "compiler/frontend/GmlParser.h"
 #include "core/LocalizationManager.h"
 #include "core/ToolchainRunner.h"
+#include "formats/ArchiveExtractor.h"
 #include "formats/GmxBackend.h"
 #include "formats/ProjectIO.h"
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
+#include "ui/code/CodeEditorWidget.h"
 #include "ui/code/GmlDictionary.h"
 #include "ui/dialogs/ConfigManagerDialog.h"
 #include "ui/dialogs/PreferencesDialog.h"
 #include "ui/dialogs/ProgressDialog.h"
+#include "ui/dialogs/ProjectCheckWindows.h"
 #include "ui/editors/BackgroundEditorForm.h"
 #include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/DnDActionWidgets.h"
@@ -41,6 +44,7 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
+#include <QDirIterator>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -61,9 +65,11 @@
 #include <QSettings>
 #include <QSplitter>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QToolBar>
 #include <QTreeWidgetItem>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <functional>
 #include <optional>
@@ -164,6 +170,12 @@ MainWindow::~MainWindow() {
     if (m_borderCtrl) {
         removeEventFilter(m_borderCtrl);
     }
+    for (const QString& tmpDir : m_importedExtTempDirs) {
+        if (!tmpDir.isEmpty()) {
+            QDir(tmpDir).removeRecursively();
+        }
+    }
+    m_importedExtTempDirs.clear();
 }
 
 void MainWindow::buildCentralWorkspace() {
@@ -591,10 +603,12 @@ void MainWindow::buildMenus() {
     scriptsMenu->addAction(tr("Show &Constants"));
     scriptsMenu->addSeparator();
     scriptsMenu->addAction(tr("&Show Resource Names"));
-    scriptsMenu->addAction(tr("S&earch in Scripts..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F),
-                           this, &MainWindow::onSearchInScripts);
+    QAction* actSearchScripts = scriptsMenu->addAction(
+        tr("S&earch in Scripts..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F),
+        this, &MainWindow::onSearchInScripts);
+    actSearchScripts->setShortcutContext(Qt::ApplicationShortcut);
     scriptsMenu->addSeparator();
-    scriptsMenu->addAction(tr("Check &Resource Names"));
+    scriptsMenu->addAction(tr("Check &Resource Names"), this, &MainWindow::onCheckResourceNames);
     scriptsMenu->addAction(tr("Check &All Scripts"), this, &MainWindow::onCheckAllScripts);
     scriptsMenu->addSeparator();
     scriptsMenu->addAction(tr("Clear All Breakpoints"), this, [this]() {
@@ -1109,8 +1123,28 @@ std::shared_ptr<Project> MainWindow::buildProjectSnapshotForCompile() {
     return snapshot;
 }
 
+void MainWindow::openResourceFromCode(ResourceCategory cat,
+                                      const QString& resourceName,
+                                      const QString& subScriptName) {
+    onOpenResource(cat, resourceName);
+    if (cat == ResourceCategory::Scripts && !subScriptName.isEmpty() && m_workspace) {
+        const QString key = QStringLiteral("res:%1:%2").arg(static_cast<int>(cat)).arg(resourceName);
+        if (auto* scriptEd = qobject_cast<ScriptEditorForm*>(m_workspace->findEditor(key))) {
+            scriptEd->selectTabByName(subScriptName);
+        }
+    }
+}
+
 void MainWindow::openCodeEditorWindow(const CodeEditorLaunchRequest& req) {
     if (m_workspace->focusEditor(req.resourceKey)) {
+        if (auto* existing = qobject_cast<CodeActionEditorForm*>(m_workspace->findEditor(req.resourceKey))) {
+            if (req.parentEditor) {
+                req.parentEditor->registerChildEditor(existing);
+            }
+            if (req.jumpLine1Based > 0 && existing->codeEditor()) {
+                existing->codeEditor()->jumpToLineColumn(req.jumpLine1Based, qMax(1, req.jumpColumn1Based));
+            }
+        }
         return;
     }
 
@@ -1142,7 +1176,19 @@ void MainWindow::openCodeEditorWindow(const CodeEditorLaunchRequest& req) {
         std::move(commitFn),
         req.onLiveOverlay);
     ed->setOwnerInfo(req.ownerCategory, req.ownerTrackedName);
+    if (req.parentEditor) {
+        req.parentEditor->registerChildEditor(ed);
+    }
+    connect(ed, &CodeActionEditorForm::openResourceRequested, this,
+            [this](ResourceCategory targetCat, const QString& targetName, const QString& subScriptName) {
+                QTimer::singleShot(0, this, [this, targetCat, targetName, subScriptName]() {
+                    openResourceFromCode(targetCat, targetName, subScriptName);
+                });
+            });
     m_workspace->openEditor(ed, SkinManager::instance().resourceTreeIcon(11));
+    if (req.jumpLine1Based > 0 && ed->codeEditor()) {
+        ed->codeEditor()->jumpToLineColumn(req.jumpLine1Based, qMax(1, req.jumpColumn1Based));
+    }
 }
 
 void MainWindow::cleanupIdeTempDirectories() {
@@ -1679,8 +1725,10 @@ void MainWindow::onAddExistingResource(ResourceCategory cat, QTreeWidgetItem* pa
         filter = tr("All Files (*.*)");
         break;
     case ResourceCategory::Extensions:
-        title = tr("Add Existing Extension");
-        filter = tr("GameMaker Extensions (*.extension.gmx);;All Files (*.*)");
+        title = tr("Import extension");
+        filter = tr("GameMaker:Studio Extension (*.gmez);;"
+                    "Extension File (*.extension.gmx);;"
+                    "GameMaker Legacy Extension (*.gex)");
         break;
     default:
         return;
@@ -2114,6 +2162,86 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
             }
             continue;
         }
+        auto registerImportedExtension = [&](ExtensionResource&& ext, const QString& sourceName) -> bool {
+            const QString origExtName = ext.name.trimmed().isEmpty() ? QStringLiteral("ext_imported") : ext.name.trimmed();
+            int existingIdx = -1;
+            for (int i = 0; i < m_project.gmsExtensions.size(); ++i) {
+                if (m_project.gmsExtensions[i].name.compare(origExtName, Qt::CaseInsensitive) == 0) {
+                    existingIdx = i;
+                    break;
+                }
+            }
+
+            if (existingIdx >= 0) {
+                const auto reply = VclMessageBox::question(
+                    this,
+                    tr("Import extension"),
+                    tr("Extension '%1' already exists in this project.\n"
+                       "Do you want to replace it? (Choose No to import with a new name.)")
+                        .arg(m_project.gmsExtensions[existingIdx].name),
+                    QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
+                    QMessageBox::Yes);
+                if (reply == QMessageBox::Cancel) {
+                    return false;
+                }
+                if (reply == QMessageBox::Yes) {
+                    const QString keepName = m_project.gmsExtensions[existingIdx].name;
+                    if (ext.name != keepName) {
+                        ext.name = keepName;
+                        ext.rawXml.clear();
+                    }
+                    m_project.gmsExtensions[existingIdx] = std::move(ext);
+                    m_project.dirtyState.markResourceDirty(ResourceCategory::Extensions, keepName);
+                    m_resourceTree->updateResourceItem(ResourceCategory::Extensions, keepName, keepName);
+                    anyImported = true;
+                    lastCat = ResourceCategory::Extensions;
+                    lastResName = keepName;
+                    importedResources.append({ResourceCategory::Extensions, keepName});
+                    m_compileForm->appendCompileLine(tr("Replaced extension '%1' from %2.").arg(keepName, sourceName));
+                    return true;
+                }
+                // User chose No -> generate a unique suffix
+                auto extExists = [&](const QString& cand) {
+                    for (const auto& existing : m_project.gmsExtensions) {
+                        if (existing.name.compare(cand, Qt::CaseInsensitive) == 0) return true;
+                    }
+                    return false;
+                };
+                QString uniqueExt = origExtName;
+                for (int n = 1; n < 10000; ++n) {
+                    const QString cand = QStringLiteral("%1_%2").arg(origExtName).arg(n);
+                    if (!extExists(cand)) {
+                        uniqueExt = cand;
+                        break;
+                    }
+                }
+                ext.name = uniqueExt;
+                ext.rawXml.clear();
+            } else {
+                ext.name = origExtName;
+            }
+
+            const QString created = ext.name;
+            m_project.gmsExtensions.append(std::move(ext));
+            finishGmxImport(ResourceCategory::Extensions, created, tr("extension"));
+            return true;
+        };
+
+        auto makeExtensionStagingDir = [&](const QString& hint) -> QString {
+            const QString baseTemp = m_settings.tempDirectory.isEmpty()
+                                         ? QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+                                         : m_settings.tempDirectory;
+            const QString token = QUuid::createUuid().toString(QUuid::Id128).left(12);
+            QString safeHint = hint;
+            for (QChar& c : safeHint) {
+                if (!c.isLetterOrNumber() && c != QLatin1Char('_') && c != QLatin1Char('-')) c = QLatin1Char('_');
+            }
+            const QString dir = QDir(baseTemp).filePath(QStringLiteral("gm_qt_ext_%1_%2").arg(safeHint.left(24), token));
+            QDir().mkpath(dir);
+            m_importedExtTempDirs.append(dir);
+            return dir;
+        };
+
         if (lowerName.endsWith(QStringLiteral(".extension.gmx"))) {
             if (!m_profile.hasEmbeddedExtensions) {
                 reportGmxError(tr("Extensions are not supported in the current project dialect."));
@@ -2122,32 +2250,268 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
             ExtensionResource ext;
             QString err;
             if (GmxBackend::loadExtensionFile(filePath, ext, &err)) {
-                const QString origExtName = ext.name.isEmpty() ? QStringLiteral("ext_imported") : ext.name;
-                auto extExists = [&](const QString& cand) {
-                    for (const auto& existing : m_project.gmsExtensions) {
-                        if (existing.name.compare(cand, Qt::CaseInsensitive) == 0) return true;
+                registerImportedExtension(std::move(ext), fi.fileName());
+            } else {
+                reportGmxError(err);
+            }
+            continue;
+        }
+
+        if (ext == QStringLiteral("gex")) {
+            if (!m_profile.hasEmbeddedExtensions) {
+                reportGmxError(tr("Importing .gex into the resource tree requires a GameMaker: Studio 1.4 project.\n"
+                                  "For GM 8.x projects, use Resources -> Select Extension Packages -> Install."));
+                continue;
+            }
+            const QString stageDir = makeExtensionStagingDir(fi.completeBaseName());
+            ExtensionResource extRes;
+            QString err;
+            if (GmxBackend::importGexExtension(filePath, stageDir, m_project.activeConfigName, extRes, &err)) {
+                registerImportedExtension(std::move(extRes), fi.fileName());
+            } else {
+                QDir(stageDir).removeRecursively();
+                m_importedExtTempDirs.removeOne(stageDir);
+                reportGmxError(err);
+            }
+            continue;
+        }
+
+        if (ext == QStringLiteral("gmez")) {
+            if (!m_profile.hasEmbeddedExtensions) {
+                reportGmxError(tr("GameMaker: Studio .gmez packages are only supported in GMS 1.4 projects."));
+                continue;
+            }
+            const QString extractRoot = makeExtensionStagingDir(fi.completeBaseName());
+            QString err;
+            if (!ArchiveExtractor::extractToDirectory(filePath, extractRoot, &err)) {
+                QDir(extractRoot).removeRecursively();
+                m_importedExtTempDirs.removeOne(extractRoot);
+                reportGmxError(err);
+                continue;
+            }
+
+            // Locate all *.extension.gmx descriptors inside the extracted GMEZ archive
+            QStringList extGmxFiles;
+            {
+                QDirIterator it(extractRoot, {QStringLiteral("*.extension.gmx")},
+                                QDir::Files, QDirIterator::Subdirectories);
+                while (it.hasNext()) {
+                    extGmxFiles.append(it.next());
+                }
+                extGmxFiles.sort(Qt::CaseInsensitive);
+            }
+
+            bool gmezImportedAnything = false;
+            for (const QString& extGmxPath : extGmxFiles) {
+                ExtensionResource extRes;
+                QString extErr;
+                if (!GmxBackend::loadExtensionFile(extGmxPath, extRes, &extErr)) {
+                    reportGmxError(extErr);
+                    continue;
+                }
+                // Resolve payload directory robustly across official GMS 1.4 and community .gmez layouts
+                if (extRes.payloadSourceDir.isEmpty() || !QDir(extRes.payloadSourceDir).exists()) {
+                    const QFileInfo egFi(extGmxPath);
+                    QString base = egFi.fileName();
+                    if (base.endsWith(QStringLiteral(".extension.gmx"), Qt::CaseInsensitive)) {
+                        base.chop(14);
                     }
-                    return false;
-                };
-                QString uniqueExt = origExtName;
-                if (extExists(uniqueExt)) {
-                    for (int n = 1; n < 10000; ++n) {
-                        const QString cand = QStringLiteral("%1_%2").arg(origExtName).arg(n);
-                        if (!extExists(cand)) {
-                            uniqueExt = cand;
-                            break;
+                    const QStringList candidates = {
+                        egFi.dir().filePath(base),
+                        egFi.dir().filePath(extRes.name),
+                        QDir(extractRoot).filePath(QStringLiteral("extensions/") + base),
+                        QDir(extractRoot).filePath(QStringLiteral("extensions/") + extRes.name),
+                        QDir(extractRoot).filePath(QStringLiteral("IncludedResources")),
+                        egFi.absolutePath(),
+                    };
+                    for (const QString& cand : candidates) {
+                        if (!cand.isEmpty() && QDir(cand).exists()) {
+                            bool hasPayload = (cand != egFi.absolutePath());
+                            if (!hasPayload) {
+                                for (const auto& ef : extRes.files) {
+                                    if (!ef.filename.isEmpty() && QFileInfo::exists(QDir(cand).filePath(ef.filename))) {
+                                        hasPayload = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (hasPayload) {
+                                extRes.payloadSourceDir = cand;
+                                break;
+                            }
                         }
                     }
                 }
-                if (uniqueExt != ext.name) {
-                    ext.name = uniqueExt;
-                    ext.rawXml.clear(); // Regenerate <name> on save
+                if (registerImportedExtension(std::move(extRes), fi.fileName())) {
+                    gmezImportedAnything = true;
                 }
-                const QString created = ext.name;
-                m_project.gmsExtensions.append(std::move(ext));
-                finishGmxImport(ResourceCategory::Extensions, created, tr("extension"));
+            }
+
+            // Also import any bundled Assets/ resources packaged inside the .gmez (Sprites..Rooms, Datafiles)
+            QStringList assetRoots;
+            const QString assetsDir = QDir(extractRoot).filePath(QStringLiteral("Assets"));
+            if (QDir(assetsDir).exists()) {
+                assetRoots.append(assetsDir);
             } else {
-                reportGmxError(err);
+                assetRoots.append(extractRoot);
+            }
+
+            auto collectAssetFiles = [&](const QStringList& subdirs, const QStringList& patterns) -> QStringList {
+                QStringList found;
+                for (const QString& root : assetRoots) {
+                    for (const QString& sub : subdirs) {
+                        const QString d = QDir(root).filePath(sub);
+                        if (!QDir(d).exists()) continue;
+                        QDirIterator it(d, patterns, QDir::Files, QDirIterator::Subdirectories);
+                        while (it.hasNext()) found.append(it.next());
+                    }
+                }
+                found.sort(Qt::CaseInsensitive);
+                return found;
+            };
+
+            for (const QString& p : collectAssetFiles({QStringLiteral("Sprites"), QStringLiteral("sprites")},
+                                                      {QStringLiteral("*.sprite.gmx")})) {
+                SpriteResource spr;
+                if (GmxBackend::loadSpriteFile(p, spr)) {
+                    spr.name = uniqueNameFromBase(ResourceCategory::Sprites, sanitizeIdent(spr.name, QStringLiteral("spr_")));
+                    const QString created = spr.name;
+                    m_project.sprites.append(std::move(spr));
+                    finishGmxImport(ResourceCategory::Sprites, created, tr("sprite"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Sounds"), QStringLiteral("sound"), QStringLiteral("sounds")},
+                                                      {QStringLiteral("*.sound.gmx")})) {
+                SoundResource snd;
+                if (GmxBackend::loadSoundFile(p, snd)) {
+                    snd.name = uniqueNameFromBase(ResourceCategory::Sounds, sanitizeIdent(snd.name, QStringLiteral("snd_")));
+                    const QString created = snd.name;
+                    m_project.sounds.append(std::move(snd));
+                    finishGmxImport(ResourceCategory::Sounds, created, tr("sound"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Backgrounds"), QStringLiteral("background"), QStringLiteral("backgrounds")},
+                                                      {QStringLiteral("*.background.gmx")})) {
+                BackgroundResource bg;
+                if (GmxBackend::loadBackgroundFile(p, bg)) {
+                    bg.name = uniqueNameFromBase(ResourceCategory::Backgrounds, sanitizeIdent(bg.name, QStringLiteral("bg_")));
+                    const QString created = bg.name;
+                    m_project.backgrounds.append(std::move(bg));
+                    finishGmxImport(ResourceCategory::Backgrounds, created, tr("background"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Paths"), QStringLiteral("paths")},
+                                                      {QStringLiteral("*.path.gmx")})) {
+                PathResource pt;
+                if (GmxBackend::loadPathFile(p, pt)) {
+                    pt.name = uniqueNameFromBase(ResourceCategory::Paths, sanitizeIdent(pt.name, QStringLiteral("pth_")));
+                    const QString created = pt.name;
+                    m_project.paths.append(std::move(pt));
+                    finishGmxImport(ResourceCategory::Paths, created, tr("path"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Scripts"), QStringLiteral("scripts")},
+                                                      {QStringLiteral("*.gml"), QStringLiteral("*.script.gmx")})) {
+                QFile sf(p);
+                if (!sf.open(QIODevice::ReadOnly)) continue;
+                QString code = QString::fromUtf8(sf.readAll());
+                QString base = QFileInfo(p).fileName();
+                if (base.endsWith(QStringLiteral(".script.gmx"), Qt::CaseInsensitive)) base.chop(11);
+                else if (base.endsWith(QStringLiteral(".gml"), Qt::CaseInsensitive)) base.chop(4);
+                const QString nm = uniqueNameFromBase(ResourceCategory::Scripts, sanitizeIdent(base, QStringLiteral("scr_")));
+                const QString created = m_project.createResource(ResourceCategory::Scripts, nm);
+                if (auto* sc = m_project.scripts.findByName(created)) sc->code = code;
+                finishGmxImport(ResourceCategory::Scripts, created, tr("script"));
+                gmezImportedAnything = true;
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Shaders"), QStringLiteral("shaders")},
+                                                      {QStringLiteral("*.shader"), QStringLiteral("*.shader.gmx")})) {
+                QFile sf(p);
+                if (!sf.open(QIODevice::ReadOnly)) continue;
+                const QString content = QString::fromUtf8(sf.readAll());
+                QString base = QFileInfo(p).fileName();
+                if (base.endsWith(QStringLiteral(".shader.gmx"), Qt::CaseInsensitive)) base.chop(11);
+                else if (base.endsWith(QStringLiteral(".shader"), Qt::CaseInsensitive)) base.chop(7);
+                const QString nm = uniqueNameFromBase(ResourceCategory::Shaders, sanitizeIdent(base, QStringLiteral("shd_")));
+                const QString created = m_project.createResource(ResourceCategory::Shaders, nm);
+                if (auto* sh = m_project.shaders.findByName(created)) {
+                    const QString marker = QStringLiteral("//######################_==_YOYO_SHADER_MARKER_==_######################@~");
+                    const int idx = content.indexOf(marker);
+                    if (idx >= 0) {
+                        sh->vertexCode = content.left(idx);
+                        sh->fragmentCode = content.mid(idx + marker.size());
+                    } else {
+                        sh->vertexCode = content;
+                    }
+                }
+                finishGmxImport(ResourceCategory::Shaders, created, tr("shader"));
+                gmezImportedAnything = true;
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Fonts"), QStringLiteral("fonts")},
+                                                      {QStringLiteral("*.font.gmx")})) {
+                FontResource fn;
+                if (GmxBackend::loadFontFile(p, fn)) {
+                    fn.name = uniqueNameFromBase(ResourceCategory::Fonts, sanitizeIdent(fn.name, QStringLiteral("fnt_")));
+                    const QString created = fn.name;
+                    m_project.fonts.append(std::move(fn));
+                    finishGmxImport(ResourceCategory::Fonts, created, tr("font"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Timelines"), QStringLiteral("timelines")},
+                                                      {QStringLiteral("*.timeline.gmx")})) {
+                TimelineResource tl;
+                if (GmxBackend::loadTimelineFile(p, tl)) {
+                    tl.name = uniqueNameFromBase(ResourceCategory::Timelines, sanitizeIdent(tl.name, QStringLiteral("tl_")));
+                    const QString created = tl.name;
+                    m_project.timelines.append(std::move(tl));
+                    finishGmxImport(ResourceCategory::Timelines, created, tr("time line"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Objects"), QStringLiteral("objects")},
+                                                      {QStringLiteral("*.object.gmx")})) {
+                ObjectResource obj;
+                if (GmxBackend::loadObjectFile(p, obj)) {
+                    obj.name = uniqueNameFromBase(ResourceCategory::Objects, sanitizeIdent(obj.name, QStringLiteral("obj_")));
+                    const QString created = obj.name;
+                    m_project.objects.append(std::move(obj));
+                    finishGmxImport(ResourceCategory::Objects, created, tr("object"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("Rooms"), QStringLiteral("rooms")},
+                                                      {QStringLiteral("*.room.gmx")})) {
+                RoomResource rm;
+                if (GmxBackend::loadRoomFile(p, rm)) {
+                    rm.name = uniqueNameFromBase(ResourceCategory::Rooms, sanitizeIdent(rm.name, QStringLiteral("rm_")));
+                    const QString created = rm.name;
+                    m_project.rooms.append(std::move(rm));
+                    finishGmxImport(ResourceCategory::Rooms, created, tr("room"));
+                    gmezImportedAnything = true;
+                }
+            }
+            for (const QString& p : collectAssetFiles({QStringLiteral("datafiles"), QStringLiteral("Datafiles")},
+                                                      {QStringLiteral("*")})) {
+                if (addIncludedFile(p, nullptr)) {
+                    anyImported = true;
+                    lastCat = ResourceCategory::IncludedFiles;
+                    lastResName = QFileInfo(p).fileName();
+                    importedResources.append({ResourceCategory::IncludedFiles, lastResName});
+                    gmezImportedAnything = true;
+                }
+            }
+
+            if (!gmezImportedAnything) {
+                QDir(extractRoot).removeRecursively();
+                m_importedExtTempDirs.removeOne(extractRoot);
+                if (extGmxFiles.isEmpty()) {
+                    reportGmxError(tr("Unable to find an extension within the GMEZ file."));
+                }
             }
             continue;
         }
@@ -2372,6 +2736,11 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
         if (!lastResName.isEmpty()) {
             m_resourceTree->selectResource(lastCat, lastResName);
         }
+        if (m_workspace) {
+            for (const auto& pair : importedResources) {
+                m_workspace->notifyResourceUpdated(pair.first, pair.second);
+            }
+        }
         markProjectDirty();
         if (!importedResources.isEmpty() && importedResources.size() <= 10) {
             for (const auto& pair : importedResources) {
@@ -2471,6 +2840,12 @@ void MainWindow::onOpenResource(ResourceCategory cat, const QString& resourceNam
                         m_resourceTree->updateResourceItem(ResourceCategory::Scripts, oldName, updated.name);
                         if (renamed) m_resourceTree->selectResource(ResourceCategory::Scripts, updated.name);
                         markProjectDirty();
+                    });
+            connect(ed, &ScriptEditorForm::openResourceRequested, this,
+                    [this](ResourceCategory targetCat, const QString& targetName, const QString& subScriptName) {
+                        QTimer::singleShot(0, this, [this, targetCat, targetName, subScriptName]() {
+                            openResourceFromCode(targetCat, targetName, subScriptName);
+                        });
                     });
             m_workspace->openEditor(ed, skin.resourceTreeIcon(11));
             return;
@@ -2907,148 +3282,170 @@ void MainWindow::onManageConfigurations() {
     }
 }
 
-void MainWindow::onCheckAllScripts() {
-    int totalIssues = 0;
-    m_compileForm->setUserVisible(true);
-    m_compileForm->showCompileTab();
-    m_compileForm->appendCompileLine(tr("--- Checking all scripts, objects, timelines, and room code (native GML parser) ---"));
-
-    compiler::CompileSymbolTable symbols;
-    for (const auto& mc : m_project.macros) {
-        if (!mc.name.trimmed().isEmpty()) {
-            symbols.macros[mc.name.trimmed().toStdString()] = mc.value.toStdString();
-        }
-    }
-
-    auto checkCodeUnit = [&](const QString& label, const QString& code) {
-        if (code.trimmed().isEmpty()) return;
-        const QByteArray utf8 = code.toUtf8();
-        compiler::GmlProgram prog;
-        QVector<compiler::CompileDiagnostic> diags;
-        compiler::GmlParser::parse(
-            std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
-            label, symbols, prog, diags);
-        for (const auto& d : diags) {
-            m_compileForm->appendCompileLine(
-                tr("%1 (line %2, col %3): %4").arg(label).arg(d.line).arg(d.column).arg(d.message));
-            ++totalIssues;
-        }
+void MainWindow::onCheckResourceNames() {
+    auto executeCheck = [this]() -> QVector<ResourceNameIssue> {
+        const auto snapshot = buildProjectSnapshotForCompile();
+        return runResourceNameCheck(snapshot ? *snapshot : m_project);
     };
 
-    for (int i = 0; i < m_project.scripts.slotCount(); ++i) {
-        if (const auto* sc = m_project.scripts.atSlot(i)) {
-            if (m_project.dialect == ProjectDialect::GMS14 && sc->code.contains(QStringLiteral("#define"))) {
-                for (const auto& sec : splitScriptDefineTabs(sc->name, sc->code)) {
-                    checkCodeUnit(tr("Script %1").arg(sec.name), sec.code);
-                }
-            } else {
-                checkCodeUnit(tr("Script %1").arg(sc->name), sc->code);
+    const QVector<ResourceNameIssue> issues = executeCheck();
+    const QString key = QStringLiteral("check:resource_names");
+    if (m_workspace) {
+        if (auto* existing = qobject_cast<ResourceNameCheckWindow*>(m_workspace->findEditor(key))) {
+            existing->setIssues(issues);
+            m_workspace->focusEditor(key);
+            return;
+        }
+        auto* win = new ResourceNameCheckWindow(key, issues, executeCheck);
+        connect(win, &ResourceNameCheckWindow::issueActivated, this,
+                [this](ResourceCategory cat, const QString& resName, const QString& subScriptName) {
+                    if (cat == ResourceCategory::Triggers) {
+                        onOpenSpecialNode(ResourceCategory::Triggers);
+                        return;
+                    }
+                    onOpenResource(cat, resName);
+                    if (cat == ResourceCategory::Scripts && !subScriptName.isEmpty() && m_workspace) {
+                        const QString resKey = QStringLiteral("res:%1:%2")
+                                                   .arg(static_cast<int>(ResourceCategory::Scripts))
+                                                   .arg(resName);
+                        if (auto* ed = qobject_cast<ScriptEditorForm*>(m_workspace->findEditor(resKey))) {
+                            ed->jumpToSubScriptLine(subScriptName, 1, 1);
+                        }
+                    }
+                });
+        m_workspace->openEditor(win, SkinManager::instance().appIcon());
+    }
+}
+
+void MainWindow::onCheckAllScripts() {
+    auto executeCheck = [this]() -> QVector<ScriptErrorIssue> {
+        const auto snapshot = buildProjectSnapshotForCompile();
+        return runCheckAllScripts(snapshot ? *snapshot : m_project);
+    };
+
+    const QVector<ScriptErrorIssue> issues = executeCheck();
+    const QString key = QStringLiteral("check:all_scripts");
+    if (m_workspace) {
+        if (auto* existing = qobject_cast<ScriptCheckWindow*>(m_workspace->findEditor(key))) {
+            existing->setIssues(issues);
+            m_workspace->focusEditor(key);
+            return;
+        }
+        auto* win = new ScriptCheckWindow(key, issues, executeCheck);
+        connect(win, &ScriptCheckWindow::issueActivated, this, [this](const ScriptErrorIssue& issue) {
+            if (issue.isTrigger) {
+                onOpenSpecialNode(ResourceCategory::Triggers);
+                return;
+            }
+            openSearchMatch(issue.target);
+        });
+        m_workspace->openEditor(win, SkinManager::instance().appIcon());
+    }
+}
+
+void MainWindow::openSearchMatch(const ScriptSearchMatch& match) {
+    auto keyFor = [](ResourceCategory cat, const QString& name) {
+        return QStringLiteral("res:%1:%2").arg(static_cast<int>(cat)).arg(name);
+    };
+
+    switch (match.targetKind) {
+    case ScriptSearchMatch::TargetKind::Script: {
+        onOpenResource(ResourceCategory::Scripts, match.resourceName);
+        if (m_workspace) {
+            if (auto* ed = qobject_cast<ScriptEditorForm*>(
+                    m_workspace->findEditor(keyFor(ResourceCategory::Scripts, match.resourceName)))) {
+                ed->jumpToSubScriptLine(match.subScriptName, match.line1Based, match.column1Based);
             }
         }
+        break;
     }
-    for (int i = 0; i < m_project.objects.slotCount(); ++i) {
-        if (const auto* obj = m_project.objects.atSlot(i)) {
-            for (const auto& ev : obj->events) {
-                const QString gml = compiler::DnDTranspiler::transpileActions(ev.actions);
-                checkCodeUnit(tr("Object %1 [%2]").arg(obj->name, eventDisplayName(ev)), gml);
+    case ScriptSearchMatch::TargetKind::Shader: {
+        onOpenResource(ResourceCategory::Shaders, match.resourceName);
+        if (m_workspace) {
+            if (auto* ed = qobject_cast<ShaderEditorForm*>(
+                    m_workspace->findEditor(keyFor(ResourceCategory::Shaders, match.resourceName)))) {
+                ed->jumpToShaderLine(match.isFragmentShader, match.line1Based, match.column1Based);
             }
         }
+        break;
     }
-    for (int i = 0; i < m_project.timelines.slotCount(); ++i) {
-        if (const auto* tl = m_project.timelines.atSlot(i)) {
-            for (const auto& mom : tl->moments) {
-                const QString gml = compiler::DnDTranspiler::transpileActions(mom.actions);
-                checkCodeUnit(tr("Timeline %1 [step %2]").arg(tl->name).arg(mom.step), gml);
+    case ScriptSearchMatch::TargetKind::ObjectAction: {
+        onOpenResource(ResourceCategory::Objects, match.resourceName);
+        if (m_workspace) {
+            if (auto* ed = qobject_cast<ObjectEditorForm*>(
+                    m_workspace->findEditor(keyFor(ResourceCategory::Objects, match.resourceName)))) {
+                ed->openEventCodeActionAt(match.eventType, match.eventNumb, match.eventObjName,
+                                          match.triggerName, match.actionIndex,
+                                          match.line1Based, match.column1Based);
             }
         }
+        break;
     }
-    for (int i = 0; i < m_project.rooms.slotCount(); ++i) {
-        if (const auto* rm = m_project.rooms.atSlot(i)) {
-            checkCodeUnit(tr("Room %1 [Creation Code]").arg(rm->name), rm->creationCode);
-            for (const auto& inst : rm->instances) {
-                checkCodeUnit(tr("Room %1 [%2]").arg(rm->name, inst.name), inst.creationCode);
+    case ScriptSearchMatch::TargetKind::RoomCreation: {
+        onOpenResource(ResourceCategory::Rooms, match.resourceName);
+        if (m_workspace) {
+            if (auto* ed = qobject_cast<RoomEditorForm*>(
+                    m_workspace->findEditor(keyFor(ResourceCategory::Rooms, match.resourceName)))) {
+                ed->openRoomCreationCodeAt(match.line1Based, match.column1Based);
             }
         }
+        break;
     }
-    if (totalIssues == 0) {
-        m_compileForm->appendCompileLine(tr("Syntax check completed: 0 errors found."));
-    } else {
-        m_compileForm->appendCompileLine(tr("Syntax check completed: %1 issue(s) found.").arg(totalIssues));
+    case ScriptSearchMatch::TargetKind::InstanceCreation: {
+        onOpenResource(ResourceCategory::Rooms, match.resourceName);
+        if (m_workspace) {
+            if (auto* ed = qobject_cast<RoomEditorForm*>(
+                    m_workspace->findEditor(keyFor(ResourceCategory::Rooms, match.resourceName)))) {
+                ed->openInstanceCreationCodeAt(match.instanceId, match.line1Based, match.column1Based);
+            }
+        }
+        break;
+    }
+    case ScriptSearchMatch::TargetKind::TimelineAction: {
+        onOpenResource(ResourceCategory::Timelines, match.resourceName);
+        if (m_workspace) {
+            if (auto* ed = qobject_cast<TimelineEditorForm*>(
+                    m_workspace->findEditor(keyFor(ResourceCategory::Timelines, match.resourceName)))) {
+                ed->openMomentCodeActionAt(match.momentStep, match.actionIndex,
+                                           match.line1Based, match.column1Based);
+            }
+        }
+        break;
+    }
+    case ScriptSearchMatch::TargetKind::Macro: {
+        onOpenResource(ResourceCategory::Macros, match.resourceName);
+        break;
+    }
     }
 }
 
 void MainWindow::onSearchInScripts() {
-    VclDialog dlg(this, VclTitleBar::CloseOnly, true);
-    dlg.setWindowTitle(tr("Search in Scripts"));
-    dlg.resize(540, 380);
+    SearchInScriptsDialog dlg(m_lastSearchOptions, this);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+    m_lastSearchOptions = dlg.resultOptions();
+    if (m_lastSearchOptions.query.isEmpty()) {
+        return;
+    }
 
-    auto* body = dlg.contentWidget();
-    auto* lay = new QVBoxLayout(body);
-    lay->setContentsMargins(8, 8, 8, 8);
-    lay->setSpacing(6);
-
-    auto* row = new QHBoxLayout();
-    auto* queryEdit = new QLineEdit(body);
-    queryEdit->setPlaceholderText(tr("Enter search text..."));
-    auto* searchBtn = new QPushButton(tr("&Search"), body);
-    searchBtn->setFixedSize(78, 24);
-    row->addWidget(queryEdit, 1);
-    row->addWidget(searchBtn);
-    lay->addLayout(row);
-
-    auto* results = new QListWidget(body);
-    lay->addWidget(results, 1);
-
-    auto doSearch = [&]() {
-        results->clear();
-        const QString q = queryEdit->text();
-        if (q.isEmpty()) return;
-        for (int i = 0; i < m_project.scripts.slotCount(); ++i) {
-            if (const auto* sc = m_project.scripts.atSlot(i)) {
-                const QStringList lines = sc->code.split(QLatin1Char('\n'));
-                for (int ln = 0; ln < lines.size(); ++ln) {
-                    if (lines[ln].contains(q, Qt::CaseInsensitive)) {
-                        auto* it = new QListWidgetItem(
-                            QStringLiteral("[Script] %1:%2  %3").arg(sc->name).arg(ln + 1).arg(lines[ln].trimmed()), results);
-                        it->setData(Qt::UserRole, static_cast<int>(ResourceCategory::Scripts));
-                        it->setData(Qt::UserRole + 1, sc->name);
-                    }
-                }
-            }
-        }
-        for (int i = 0; i < m_project.objects.slotCount(); ++i) {
-            if (const auto* obj = m_project.objects.atSlot(i)) {
-                for (const auto& ev : obj->events) {
-                    for (const auto& act : ev.actions) {
-                        if (act.libId == 1 && act.id == 603 && !act.arguments.isEmpty()) {
-                            const QStringList lines = act.arguments.first().value.split(QLatin1Char('\n'));
-                            for (int ln = 0; ln < lines.size(); ++ln) {
-                                if (lines[ln].contains(q, Qt::CaseInsensitive)) {
-                                    auto* it = new QListWidgetItem(
-                                        QStringLiteral("[Object] %1 (%2):%3  %4")
-                                            .arg(obj->name, eventDisplayName(ev)).arg(ln + 1).arg(lines[ln].trimmed()), results);
-                                    it->setData(Qt::UserRole, static_cast<int>(ResourceCategory::Objects));
-                                    it->setData(Qt::UserRole + 1, obj->name);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    auto executeSearch = [this](const ScriptSearchOptions& opts) -> QVector<ScriptSearchMatch> {
+        const auto snapshot = buildProjectSnapshotForCompile();
+        return runScriptSearch(snapshot ? *snapshot : m_project, opts);
     };
 
-    connect(searchBtn, &QPushButton::clicked, &dlg, doSearch);
-    connect(queryEdit, &QLineEdit::returnPressed, &dlg, doSearch);
-    connect(results, &QListWidget::itemDoubleClicked, &dlg, [&](QListWidgetItem* it) {
-        if (!it) return;
-        const auto cat = static_cast<ResourceCategory>(it->data(Qt::UserRole).toInt());
-        const QString name = it->data(Qt::UserRole + 1).toString();
-        dlg.accept();
-        onOpenResource(cat, name);
-    });
-
-    dlg.exec();
+    const QVector<ScriptSearchMatch> matches = executeSearch(m_lastSearchOptions);
+    const QString key = QStringLiteral("search:scripts:%1").arg(m_lastSearchOptions.query);
+    if (m_workspace) {
+        if (auto* existing = qobject_cast<SearchResultsWindow*>(m_workspace->findEditor(key))) {
+            existing->setResults(m_lastSearchOptions, matches);
+            m_workspace->focusEditor(key);
+            return;
+        }
+        auto* win = new SearchResultsWindow(key, m_lastSearchOptions, matches, executeSearch);
+        connect(win, &SearchResultsWindow::matchActivated, this, &MainWindow::openSearchMatch);
+        m_workspace->openEditor(win, SkinManager::instance().appIcon());
+    }
 }
 
 void MainWindow::onShowAllObjectInfo() {

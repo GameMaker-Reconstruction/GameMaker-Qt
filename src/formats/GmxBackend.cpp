@@ -1,4 +1,5 @@
 #include "formats/GmxBackend.h"
+#include "core/Gm8ExtensionManager.h"
 #include "formats/FontAtlasBaker.h"
 
 #include <QDir>
@@ -1135,7 +1136,43 @@ bool GmxBackend::loadExtensionFile(const QString& xmlPath, ExtensionResource& ou
             else if (n == u"iosplistinject") ext.iosPlistInject = xml.readElementText();
             else if (n == u"androidactivityinject") ext.androidActivityInject = xml.readElementText();
             else if (n == u"gradleinject") ext.gradleInject = xml.readElementText();
-            else if (n == u"ConfigOptions") {
+            else if (n == u"iosSystemFrameworks") {
+                while (xml.readNextStartElement()) {
+                    if (xml.name() == u"Framework") {
+                        const QString fw = xml.readElementText().trimmed();
+                        if (!fw.isEmpty()) ext.iosSystemFrameworks.append(fw);
+                    } else {
+                        xml.skipCurrentElement();
+                    }
+                }
+            } else if (n == u"iosThirdPartyFrameworks") {
+                while (xml.readNextStartElement()) {
+                    if (xml.name() == u"Framework") {
+                        const QString fw = xml.readElementText().trimmed();
+                        if (!fw.isEmpty()) ext.iosThirdPartyFrameworks.append(fw);
+                    } else {
+                        xml.skipCurrentElement();
+                    }
+                }
+            } else if (n == u"androidPermissions") {
+                while (xml.readNextStartElement()) {
+                    if (xml.name() == u"Permission") {
+                        const QString perm = xml.readElementText().trimmed();
+                        if (!perm.isEmpty()) ext.androidPermissions.append(perm);
+                    } else {
+                        xml.skipCurrentElement();
+                    }
+                }
+            } else if (n == u"IncludedResources") {
+                while (xml.readNextStartElement()) {
+                    if (xml.name() == u"Resource") {
+                        const QString res = xml.readElementText().trimmed();
+                        if (!res.isEmpty()) ext.includedResources.append(res);
+                    } else {
+                        xml.skipCurrentElement();
+                    }
+                }
+            } else if (n == u"ConfigOptions") {
                 while (xml.readNextStartElement()) {
                     if (xml.name() == u"Config") {
                         const QString cname = xml.attributes().value(QStringLiteral("name")).toString();
@@ -1253,6 +1290,135 @@ bool GmxBackend::loadExtensionFile(const QString& xmlPath, ExtensionResource& ou
     } else if (!ext.name.isEmpty() && extDir.exists(ext.name)) {
         ext.payloadSourceDir = extDir.filePath(ext.name);
     }
+    outExt = std::move(ext);
+    return true;
+}
+
+bool GmxBackend::importGexExtension(const QString& gexPath,
+                                    const QString& payloadStagingDir,
+                                    const QString& activeConfigName,
+                                    ExtensionResource& outExt,
+                                    QString* errorOut) {
+    UnpackedGexPackage unpacked;
+    if (!Gm8ExtensionManager::unpackGexFile(gexPath, unpacked, errorOut)) {
+        return false;
+    }
+
+    if (!QDir().mkpath(payloadStagingDir)) {
+        if (errorOut) *errorOut = QStringLiteral("Unable to create extension staging directory: %1").arg(payloadStagingDir);
+        return false;
+    }
+
+    const Gm8ExtensionPackage& pkg = unpacked.package;
+    const QString cfgName = activeConfigName.isEmpty() ? QStringLiteral("Default") : activeConfigName;
+    constexpr qint64 kWindowsTargetsMask = (1LL << 6) | (1LL << 20); // Windows + Windows (YYC)
+
+    ExtensionResource ext;
+    ext.name = pkg.name.trimmed();
+    if (ext.name.isEmpty()) {
+        ext.name = QFileInfo(gexPath).completeBaseName();
+    }
+    // Strip filesystem-illegal characters from extension name
+    for (QChar& ch : ext.name) {
+        if (ch == QLatin1Char('/') || ch == QLatin1Char('\\') || ch == QLatin1Char(':') ||
+            ch == QLatin1Char('*') || ch == QLatin1Char('?') || ch == QLatin1Char('"') ||
+            ch == QLatin1Char('<') || ch == QLatin1Char('>') || ch == QLatin1Char('|')) {
+            ch = QLatin1Char('_');
+        }
+    }
+    ext.version = pkg.version.trimmed().isEmpty() ? QStringLiteral("1.0.0") : pkg.version.trimmed();
+    ext.date = pkg.date;
+    ext.license = pkg.license;
+    ext.description = pkg.info;
+    ext.helpFile = pkg.helpfile;
+    ext.installDir = pkg.folderName;
+    ext.configCopyToMask.insert(QStringLiteral("Default"), -1LL);
+    if (cfgName != QStringLiteral("Default")) {
+        ext.configCopyToMask.insert(cfgName, -1LL);
+    }
+
+    if (pkg.includeHelp && !unpacked.helpFileBytes.isEmpty()) {
+        QString helpName = QFileInfo(pkg.helpfile).fileName();
+        if (helpName.isEmpty()) {
+            helpName = ext.name + QStringLiteral(".chm");
+        }
+        ext.helpFile = helpName;
+        writeBinaryFile(QDir(payloadStagingDir).filePath(helpName), unpacked.helpFileBytes);
+    }
+
+    ext.files.reserve(pkg.files.size());
+    for (int i = 0; i < pkg.files.size(); ++i) {
+        const auto& srcFile = pkg.files[i];
+        QString cleanFileName = QFileInfo(srcFile.filename).fileName();
+        if (cleanFileName.isEmpty()) {
+            cleanFileName = QStringLiteral("file_%1").arg(i);
+        }
+
+        ExtensionFile ef;
+        ef.filename = cleanFileName;
+        ef.origName = QStringLiteral("extensions\\") + cleanFileName;
+        ef.initFunction = srcFile.initFunc;
+        ef.finalFunction = srcFile.finalFunc;
+        ef.kind = srcFile.kind;
+        ef.uncompress = false;
+
+        // Legacy GM8 Windows DLLs target Windows; GML/Generic files target all platforms
+        const qint64 fileMask = (ef.kind == 1 && cleanFileName.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive))
+                                    ? kWindowsTargetsMask
+                                    : -1LL;
+        ef.configCopyToMask.insert(QStringLiteral("Default"), fileMask);
+        if (cfgName != QStringLiteral("Default")) {
+            ef.configCopyToMask.insert(cfgName, fileMask);
+        }
+
+        ef.functions.reserve(srcFile.functions.size());
+        for (const auto& sfn : srcFile.functions) {
+            ExtensionFunction fn;
+            fn.name = sfn.name;
+            fn.externalName = sfn.externalName.isEmpty() ? sfn.name : sfn.externalName;
+            if (ef.kind == 2) {
+                fn.kind = 2; // GML
+            } else if (sfn.callConv == 11 || sfn.callConv == 12) {
+                fn.kind = sfn.callConv; // 11=CDECL, 12=STDCALL
+            } else if (sfn.callConv == 2) {
+                fn.kind = 11; // Legacy CDECL enum -> GMS 11
+            } else {
+                fn.kind = 12; // STDCALL default
+            }
+            fn.help = sfn.helpLine;
+            fn.returnType = (sfn.retType == 1) ? 1 : 2;
+            fn.argCount = sfn.argCount;
+            if (sfn.argCount > 0) {
+                const int cnt = qMin<int>(sfn.argCount, static_cast<int>(sfn.argTypes.size()));
+                fn.argTypes.reserve(cnt);
+                for (int a = 0; a < cnt; ++a) {
+                    fn.argTypes.append((sfn.argTypes[static_cast<size_t>(a)] == 1) ? 1 : 2);
+                }
+            }
+            ef.functions.append(std::move(fn));
+        }
+
+        ef.constants.reserve(srcFile.constants.size());
+        for (const auto& sc : srcFile.constants) {
+            ExtensionConstant c;
+            c.name = sc.name;
+            c.value = sc.value;
+            c.hidden = sc.hidden;
+            ef.constants.append(std::move(c));
+        }
+
+        if (i < unpacked.fileBytes.size()) {
+            const QString dstFile = QDir(payloadStagingDir).filePath(cleanFileName);
+            if (!writeBinaryFile(dstFile, unpacked.fileBytes[i])) {
+                if (errorOut) *errorOut = QStringLiteral("Failed writing extracted extension file: %1").arg(cleanFileName);
+                return false;
+            }
+        }
+        ext.files.append(std::move(ef));
+    }
+
+    ext.payloadSourceDir = payloadStagingDir;
+    ext.rawXml.clear();
     outExt = std::move(ext);
     return true;
 }
@@ -2209,8 +2375,22 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
                 xml.writeTextElement(QStringLiteral("iosplistinject"), ext.iosPlistInject);
                 xml.writeTextElement(QStringLiteral("androidactivityinject"), ext.androidActivityInject);
                 xml.writeTextElement(QStringLiteral("gradleinject"), ext.gradleInject);
-                xml.writeEmptyElement(QStringLiteral("iosSystemFrameworks"));
-                xml.writeEmptyElement(QStringLiteral("iosThirdPartyFrameworks"));
+                xml.writeStartElement(QStringLiteral("iosSystemFrameworks"));
+                for (const QString& fw : ext.iosSystemFrameworks) {
+                    xml.writeStartElement(QStringLiteral("Framework"));
+                    xml.writeAttribute(QStringLiteral("weak"), QStringLiteral("0"));
+                    xml.writeCharacters(fw);
+                    xml.writeEndElement();
+                }
+                xml.writeEndElement();
+                xml.writeStartElement(QStringLiteral("iosThirdPartyFrameworks"));
+                for (const QString& fw : ext.iosThirdPartyFrameworks) {
+                    xml.writeStartElement(QStringLiteral("Framework"));
+                    xml.writeAttribute(QStringLiteral("weak"), QStringLiteral("0"));
+                    xml.writeCharacters(fw);
+                    xml.writeEndElement();
+                }
+                xml.writeEndElement();
                 xml.writeStartElement(QStringLiteral("ConfigOptions"));
                 for (auto it = ext.configCopyToMask.constBegin(); it != ext.configCopyToMask.constEnd(); ++it) {
                     xml.writeStartElement(QStringLiteral("Config"));
@@ -2219,8 +2399,16 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
                     xml.writeEndElement();
                 }
                 xml.writeEndElement();
-                xml.writeEmptyElement(QStringLiteral("androidPermissions"));
-                xml.writeEmptyElement(QStringLiteral("IncludedResources"));
+                xml.writeStartElement(QStringLiteral("androidPermissions"));
+                for (const QString& perm : ext.androidPermissions) {
+                    xml.writeTextElement(QStringLiteral("Permission"), perm);
+                }
+                xml.writeEndElement();
+                xml.writeStartElement(QStringLiteral("IncludedResources"));
+                for (const QString& res : ext.includedResources) {
+                    xml.writeTextElement(QStringLiteral("Resource"), res);
+                }
+                xml.writeEndElement();
                 xml.writeStartElement(QStringLiteral("files"));
                 for (const auto& ef : ext.files) {
                     xml.writeStartElement(QStringLiteral("file"));

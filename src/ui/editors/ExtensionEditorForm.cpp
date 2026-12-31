@@ -834,7 +834,8 @@ bool ExtensionEditorForm::validateAndCommit() {
     // Clear rawXml so GmxBackend serializes all edited structured fields
     m_ext.rawXml.clear();
 
-    emit extensionCommitted(m_originalName, m_ext);
+    const QString prevName = m_originalName;
+    emit extensionCommitted(prevName, m_ext);
     m_originalName = m_ext.name;
     return true;
 }

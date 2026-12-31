@@ -928,7 +928,7 @@ QIcon ResourceTreeWidget::makeThumbnailIcon(const QImage& src) const {
     QImage canvas(dim, dim, QImage::Format_ARGB32);
     canvas.fill(Qt::transparent);
 
-    const QImage scaled = src.scaled(dim, dim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QImage scaled = src.scaled(dim, dim, Qt::KeepAspectRatio, Qt::FastTransformation);
     QPainter p(&canvas);
     const int dx = (dim - scaled.width()) / 2;
     const int dy = (dim - scaled.height()) / 2;

@@ -22,6 +22,32 @@ void WorkspaceWindowManager::setPopOutMode(bool popOut) {
     m_popOutMode = popOut;
 }
 
+void WorkspaceWindowManager::setSharedPopOutActions(const QList<QAction*>& actions) {
+    // Detach previous shared actions from any already-open pop-out hosts
+    for (auto it = m_windows.constBegin(); it != m_windows.constEnd(); ++it) {
+        if (it->popOut) {
+            for (const auto& oldAct : m_sharedPopOutActions) {
+                if (oldAct) it->popOut->removeAction(oldAct.data());
+            }
+        }
+    }
+
+    m_sharedPopOutActions.clear();
+    m_sharedPopOutActions.reserve(actions.size());
+    for (QAction* act : actions) {
+        if (act) m_sharedPopOutActions.append(act);
+    }
+
+    // Attach new shared actions to any already-open pop-out hosts
+    for (auto it = m_windows.constBegin(); it != m_windows.constEnd(); ++it) {
+        if (it->popOut) {
+            for (const auto& act : m_sharedPopOutActions) {
+                if (act) it->popOut->addAction(act.data());
+            }
+        }
+    }
+}
+
 bool WorkspaceWindowManager::focusEditor(const QString& resourceKey) {
     auto it = m_windows.find(resourceKey);
     if (it == m_windows.end() || !it->editor) {
@@ -69,6 +95,9 @@ void WorkspaceWindowManager::openEditor(ResourceEditorWindow* editor, const QIco
         auto* host = new VclPopOutWindow(window());
         host->setResourceIcon(icon);
         host->setEditorContent(editor);
+        for (const auto& act : m_sharedPopOutActions) {
+            if (act) host->addAction(act.data());
+        }
         const bool dark = SkinManager::instance().isDarkSkin();
         const QSize chromePad = dark ? QSize(8, 34) : QSize(0, 0);
         host->resize(clientSz + chromePad);

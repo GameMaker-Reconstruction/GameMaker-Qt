@@ -472,7 +472,8 @@ bool SpriteEditorForm::validateAndCommit() {
         m_working.bboxRight = qMax(0, m_working.width() - 1);
         m_working.bboxBottom = qMax(0, m_working.height() - 1);
     }
-    emit spriteCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit spriteCommitted(prevName, m_working);
     m_originalName = newName;
     return true;
 }

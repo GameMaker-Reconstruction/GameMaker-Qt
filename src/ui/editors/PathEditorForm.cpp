@@ -815,7 +815,8 @@ bool PathEditorForm::validateAndCommit() {
         return false;
     }
     m_working.name = newName;
-    emit pathCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit pathCommitted(prevName, m_working);
     m_originalName = newName;
     return true;
 }

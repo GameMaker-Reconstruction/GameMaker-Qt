@@ -507,7 +507,8 @@ bool TimelineEditorForm::validateAndCommit() {
     }
     syncCurrentMomentActions();
     m_working.name = newName;
-    emit timelineCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit timelineCommitted(prevName, m_working);
     m_originalName = newName;
     if (m_trackedName) *m_trackedName = newName;
     return true;

@@ -912,7 +912,7 @@ protected:
         if (!m_pm.isNull()) {
             QPixmap drawPm = m_pm;
             if (drawPm.width() > width() - 8 || drawPm.height() > height() - 8) {
-                drawPm = drawPm.scaled(width() - 8, height() - 8, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                drawPm = drawPm.scaled(width() - 8, height() - 8, Qt::KeepAspectRatio, Qt::FastTransformation);
             }
             const QRect imgRect(4, 4, drawPm.width(), drawPm.height());
             paintTransparencyBackground(p, imgRect);
@@ -4444,7 +4444,8 @@ bool RoomEditorForm::validateAndCommit() {
     m_room.makerSettings.scrollX = qRound(-m_pan.x());
     m_room.makerSettings.scrollY = qRound(-m_pan.y());
 
-    emit roomCommitted(m_originalName, m_room);
+    const QString prevName = m_originalName;
+    emit roomCommitted(prevName, m_room);
     m_originalName = m_room.name;
     if (m_trackedName) *m_trackedName = m_room.name;
     return true;

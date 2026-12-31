@@ -589,7 +589,8 @@ bool ScriptEditorForm::validateAndCommit() {
     const QString newPrimaryName = m_tabs[0].name.trimmed();
     m_working.name = newPrimaryName;
     m_working.code = composeCombinedCode();
-    emit scriptCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit scriptCommitted(prevName, m_working);
     m_originalName = newPrimaryName;
     return true;
 }

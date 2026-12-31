@@ -630,7 +630,8 @@ bool SoundEditorForm::validateAndCommit() {
         return false;
     }
     m_working.name = newName;
-    emit soundCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit soundCommitted(prevName, m_working);
     m_originalName = newName;
     return true;
 }

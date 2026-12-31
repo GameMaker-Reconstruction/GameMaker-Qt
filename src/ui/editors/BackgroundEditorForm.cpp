@@ -331,7 +331,8 @@ bool BackgroundEditorForm::validateAndCommit() {
         return false;
     }
     m_working.name = newName;
-    emit backgroundCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit backgroundCommitted(prevName, m_working);
     m_originalName = newName;
     return true;
 }

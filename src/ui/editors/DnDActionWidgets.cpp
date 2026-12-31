@@ -730,7 +730,7 @@ static QPixmap makeSquareThumbnail16(const QImage& src) {
     }
     QImage canvas(16, 16, QImage::Format_ARGB32);
     canvas.fill(Qt::transparent);
-    const QImage scaled = src.scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QImage scaled = src.scaled(16, 16, Qt::KeepAspectRatio, Qt::FastTransformation);
     QPainter p(&canvas);
     p.drawImage((16 - scaled.width()) / 2, (16 - scaled.height()) / 2, scaled);
     p.end();

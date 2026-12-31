@@ -540,7 +540,8 @@ bool FontEditorForm::validateAndCommit() {
     }
     m_working.atlasDirty = true;
     FontAtlasBaker::bake(m_working);
-    emit fontCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit fontCommitted(prevName, m_working);
     m_originalName = newName;
     return true;
 }

@@ -275,7 +275,8 @@ bool ShaderEditorForm::validateAndCommit() {
     m_working.type = m_typeCombo->currentData().toString();
     m_working.vertexCode = m_vertexEditor->toPlainText();
     m_working.fragmentCode = m_fragmentEditor->toPlainText();
-    emit shaderCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit shaderCommitted(prevName, m_working);
     m_originalName = newName;
     return true;
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QAction>
 #include <QHash>
 #include <QList>
 #include <QMdiArea>
@@ -24,6 +25,11 @@ public:
 
     void setPopOutMode(bool popOut);
     bool isPopOutMode() const { return m_popOutMode; }
+
+    // Attaches IDE-level shortcut actions (e.g. Ctrl+S, F5, F6, F7, Ctrl+Alt+*)
+    // to every pop-out editor window so global shortcuts work while editors/code boxes are focused
+    // without colliding with independent windows like GmsDebuggerWindow or modal dialogs.
+    void setSharedPopOutActions(const QList<QAction*>& actions);
 
     // Registers and displays an editor window (or focuses existing window for the same resourceKey).
     void openEditor(ResourceEditorWindow* editor, const QIcon& icon);
@@ -53,6 +59,7 @@ private:
     bool m_popOutMode = true;
     bool m_destroying = false;
     int m_popOutCascadeStep = 0;
+    QList<QPointer<QAction>> m_sharedPopOutActions;
 
     struct TrackedWindow {
         QPointer<ResourceEditorWindow> editor;

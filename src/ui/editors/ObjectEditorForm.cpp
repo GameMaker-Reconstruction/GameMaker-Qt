@@ -514,7 +514,7 @@ void ObjectEditorForm::refreshSpritePreview() {
     }
     if (m_project && hasSprite) {
         if (const auto* spr = m_project->sprites.findByName(m_working.spriteName); spr && !spr->frames.isEmpty()) {
-            m_spriteThumb->setPixmap(QPixmap::fromImage(spr->frames.first().scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+            m_spriteThumb->setPixmap(QPixmap::fromImage(spr->frames.first().scaled(16, 16, Qt::KeepAspectRatio, Qt::FastTransformation)));
         }
     }
 }
@@ -961,7 +961,8 @@ bool ObjectEditorForm::validateAndCommit() {
         m_working.physicsKinematic = m_physKinematicCheck->isChecked();
     }
 
-    emit objectCommitted(m_originalName, m_working);
+    const QString prevName = m_originalName;
+    emit objectCommitted(prevName, m_working);
     m_originalName = newName;
     if (m_trackedName) *m_trackedName = newName;
     return true;

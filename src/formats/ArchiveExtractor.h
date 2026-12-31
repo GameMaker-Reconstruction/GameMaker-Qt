@@ -13,6 +13,11 @@ public:
     static bool extractToDirectory(const QString& archivePath,
                                    const QString& destDir,
                                    QString* errorOut = nullptr);
+
+    // Self-contained cross-platform PKZIP (.zip) creator (RFC 1951 Deflate + Store, UTF-8 filenames).
+    static bool createZipFromDirectory(const QString& sourceDir,
+                                       const QString& zipPath,
+                                       QString* errorOut = nullptr);
 };
 
 } // namespace gmide

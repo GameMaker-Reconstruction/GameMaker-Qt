@@ -25,9 +25,16 @@ enum class BuildMode {
     Clean
 };
 
+enum class WindowsPackageFormat {
+    SingleExecutable, // GMS 1.4 IExpress self-extracting single runtime executable (*.exe)
+    CompressedZip,    // Compressed Applications zip (*.zip)
+    LooseExecutable   // Unpacked Windows runtime folder (<game>.exe + data.win + DLLs)
+};
+
 struct BuildRequest {
     ProjectDialect dialect = ProjectDialect::GMS14;
     BuildMode mode = BuildMode::Run;
+    WindowsPackageFormat windowsPackageFormat = WindowsPackageFormat::SingleExecutable;
     QString projectPath;        // On-disk saved or staged project path
     QString projectName;        // Sanitized game/project identifier
     QString targetName;         // Toolbar Target combo text ("Windows", "Windows (YYC)", "Ubuntu (Linux)", etc.)

@@ -1,7 +1,9 @@
 #include "formats/ArchiveExtractor.h"
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -656,6 +658,176 @@ bool ArchiveExtractor::extractToDirectory(const QString& archivePath,
         *errorOut = QStringLiteral("Unsupported archive format (expected a 7-Zip or ZIP .gmez package).");
     }
     return false;
+}
+
+bool ArchiveExtractor::createZipFromDirectory(const QString& sourceDir,
+                                              const QString& zipPath,
+                                              QString* errorOut) {
+    ensureCrcTable();
+
+    const QDir rootDir(sourceDir);
+    if (!rootDir.exists()) {
+        if (errorOut) *errorOut = QStringLiteral("Source directory does not exist: %1").arg(sourceDir);
+        return false;
+    }
+
+    QStringList relFiles;
+    QDirIterator it(sourceDir, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString absPath = it.next();
+        QString rel = rootDir.relativeFilePath(absPath);
+        rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (!rel.isEmpty()) relFiles.append(rel);
+    }
+    relFiles.sort(Qt::CaseInsensitive);
+
+    const QFileInfo outInfo(zipPath);
+    if (!QDir().mkpath(outInfo.absolutePath())) {
+        if (errorOut) *errorOut = QStringLiteral("Unable to create output directory for ZIP: %1").arg(zipPath);
+        return false;
+    }
+
+    QSaveFile out(zipPath);
+    if (!out.open(QIODevice::WriteOnly)) {
+        if (errorOut) *errorOut = QStringLiteral("Unable to open ZIP for writing: %1").arg(zipPath);
+        return false;
+    }
+
+    auto appendU16 = [](QByteArray& buf, uint16_t v) {
+        char b[2];
+        qToLittleEndian(v, b);
+        buf.append(b, 2);
+    };
+    auto appendU32 = [](QByteArray& buf, uint32_t v) {
+        char b[4];
+        qToLittleEndian(v, b);
+        buf.append(b, 4);
+    };
+
+    struct CentralEntry {
+        QByteArray nameUtf8;
+        uint16_t method = 0;
+        uint16_t dosTime = 0;
+        uint16_t dosDate = 0;
+        uint32_t crc32 = 0;
+        uint32_t compSize = 0;
+        uint32_t uncompSize = 0;
+        uint32_t localHeaderOffset = 0;
+    };
+    std::vector<CentralEntry> entries;
+    entries.reserve(static_cast<size_t>(relFiles.size()));
+
+    uint64_t offset = 0;
+    for (const QString& rel : relFiles) {
+        const QString absPath = rootDir.filePath(rel);
+        QFile f(absPath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (errorOut) *errorOut = QStringLiteral("Unable to read file for ZIP: %1").arg(absPath);
+            return false;
+        }
+        const QByteArray raw = f.readAll();
+        const uint32_t uncompSize = static_cast<uint32_t>(raw.size());
+        const uint32_t crc = CrcCalc(raw.constData(), static_cast<size_t>(raw.size()));
+
+        // Convert mtime to MS-DOS date/time
+        const QDateTime dt = QFileInfo(absPath).lastModified().toLocalTime();
+        const QDate d = dt.date();
+        const QTime t = dt.time();
+        const uint16_t dosDate = static_cast<uint16_t>(
+            ((qBound(1980, d.year(), 2107) - 1980) << 9) | (d.month() << 5) | d.day());
+        const uint16_t dosTime = static_cast<uint16_t>(
+            (t.hour() << 11) | (t.minute() << 5) | (t.second() / 2));
+
+        uint16_t method = 0; // Store
+        QByteArray payload = raw;
+        if (raw.size() > 32) {
+            // qCompress outputs [4-byte BE size][2-byte zlib hdr][raw DEFLATE][4-byte Adler32]
+            const QByteArray z = qCompress(raw, 6);
+            if (z.size() > 10) {
+                const int rawDeflateLen = z.size() - 10;
+                if (rawDeflateLen < raw.size()) {
+                    method = 8; // Deflate
+                    payload = QByteArray(z.constData() + 6, rawDeflateLen);
+                }
+            }
+        }
+
+        if (offset > 0xFFFFFFFFull) {
+            if (errorOut) *errorOut = QStringLiteral("ZIP archive exceeds 4 GiB standard limit.");
+            return false;
+        }
+
+        CentralEntry ce;
+        ce.nameUtf8 = rel.toUtf8();
+        ce.method = method;
+        ce.dosTime = dosTime;
+        ce.dosDate = dosDate;
+        ce.crc32 = crc;
+        ce.compSize = static_cast<uint32_t>(payload.size());
+        ce.uncompSize = uncompSize;
+        ce.localHeaderOffset = static_cast<uint32_t>(offset);
+
+        QByteArray lfh;
+        lfh.reserve(30 + ce.nameUtf8.size());
+        appendU32(lfh, 0x04034B50u); // Local file header signature
+        appendU16(lfh, 20);          // Version needed to extract (2.0)
+        appendU16(lfh, 0x0800u);     // General purpose bit flag (UTF-8 filename)
+        appendU16(lfh, ce.method);
+        appendU16(lfh, ce.dosTime);
+        appendU16(lfh, ce.dosDate);
+        appendU32(lfh, ce.crc32);
+        appendU32(lfh, ce.compSize);
+        appendU32(lfh, ce.uncompSize);
+        appendU16(lfh, static_cast<uint16_t>(ce.nameUtf8.size()));
+        appendU16(lfh, 0);           // Extra field length
+        lfh.append(ce.nameUtf8);
+
+        if (out.write(lfh) != lfh.size() || out.write(payload) != payload.size()) {
+            if (errorOut) *errorOut = QStringLiteral("Failed writing ZIP entry: %1").arg(rel);
+            return false;
+        }
+        offset += static_cast<uint64_t>(lfh.size()) + static_cast<uint64_t>(payload.size());
+        entries.push_back(std::move(ce));
+    }
+
+    const uint64_t cdOffset = offset;
+    QByteArray cd;
+    for (const auto& ce : entries) {
+        appendU32(cd, 0x02014B50u); // Central file header signature
+        appendU16(cd, 20);          // Version made by
+        appendU16(cd, 20);          // Version needed to extract
+        appendU16(cd, 0x0800u);     // UTF-8 filename flag
+        appendU16(cd, ce.method);
+        appendU16(cd, ce.dosTime);
+        appendU16(cd, ce.dosDate);
+        appendU32(cd, ce.crc32);
+        appendU32(cd, ce.compSize);
+        appendU32(cd, ce.uncompSize);
+        appendU16(cd, static_cast<uint16_t>(ce.nameUtf8.size()));
+        appendU16(cd, 0);           // Extra length
+        appendU16(cd, 0);           // Comment length
+        appendU16(cd, 0);           // Disk number start
+        appendU16(cd, 0);           // Internal file attributes
+        appendU32(cd, 0);           // External file attributes
+        appendU32(cd, ce.localHeaderOffset);
+        cd.append(ce.nameUtf8);
+    }
+
+    QByteArray eocd;
+    appendU32(eocd, 0x06054B50u); // End of central directory signature
+    appendU16(eocd, 0);           // Disk number
+    appendU16(eocd, 0);           // Start disk
+    appendU16(eocd, static_cast<uint16_t>(entries.size()));
+    appendU16(eocd, static_cast<uint16_t>(entries.size()));
+    appendU32(eocd, static_cast<uint32_t>(cd.size()));
+    appendU32(eocd, static_cast<uint32_t>(cdOffset));
+    appendU16(eocd, 0);           // Comment length
+
+    if (out.write(cd) != cd.size() || out.write(eocd) != eocd.size() || !out.commit()) {
+        if (errorOut) *errorOut = QStringLiteral("Failed committing ZIP archive: %1").arg(zipPath);
+        return false;
+    }
+    return true;
 }
 
 } // namespace gmide

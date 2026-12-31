@@ -947,6 +947,7 @@ public:
             setFixedSize(200, 180);
             m_sel = QRect(0, 0, 16, 16);
         }
+        if (onSelectionChanged) onSelectionChanged(m_sel);
         update();
     }
 
@@ -991,12 +992,14 @@ protected:
         if (!m_bg->isTileset) {
             return QRect(0, 0, iw, ih);
         }
+        const int px = qBound(0, pt.x(), qMax(0, iw - 1));
+        const int py = qBound(0, pt.y(), qMax(0, ih - 1));
         const int tw = qMax(1, m_bg->tileWidth);
         const int th = qMax(1, m_bg->tileHeight);
         const int stepX = qMax(1, tw + m_bg->tileHSep);
         const int stepY = qMax(1, th + m_bg->tileVSep);
-        const int cx = qMax(0, (pt.x() - m_bg->tileHOffset) / stepX);
-        const int cy = qMax(0, (pt.y() - m_bg->tileVOffset) / stepY);
+        const int cx = qMax(0, (px - m_bg->tileHOffset) / stepX);
+        const int cy = qMax(0, (py - m_bg->tileVOffset) / stepY);
         const int x = qBound(0, m_bg->tileHOffset + cx * stepX, qMax(0, iw - 1));
         const int y = qBound(0, m_bg->tileVOffset + cy * stepY, qMax(0, ih - 1));
         return QRect(x, y, qMin(tw, iw - x), qMin(th, ih - y));
@@ -1308,7 +1311,7 @@ protected:
         const int idx = m_owner->m_selectedTile;
         if (idx < 0 || idx >= m_owner->m_room.tiles.size()) return false;
         const auto& tile = m_owner->m_room.tiles[idx];
-        if (tile.locked) return false;
+        if (tile.locked || tile.depth != m_owner->m_activeTileDepth) return false;
         const auto corners = tileWorldCorners(tile);
         for (int c = 0; c < 4; ++c) {
             const QPointF sp = roomToWidget(corners[c]);
@@ -1392,7 +1395,7 @@ protected:
     int hitTopTile(const QPointF& rp) const {
         for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
             const auto& t = m_owner->m_room.tiles[i];
-            if (m_owner->m_hideOtherTileLayers && t.depth != m_owner->m_activeTileDepth) continue;
+            if (t.depth != m_owner->m_activeTileDepth) continue;
             if (tileWorldRect(t).contains(rp)) {
                 return i;
             }
@@ -1667,16 +1670,21 @@ protected:
         p.restore();
 
         // 6. Exact GMS 1.4 screen-space crisp 1px white selection box + 4 corner resize handles
-        for (int idx : m_owner->m_selectedInstances) {
-            if (idx < 0 || idx >= m_owner->m_room.instances.size()) continue;
-            const auto& inst = m_owner->m_room.instances[idx];
-            const bool showHandles = !inst.locked && m_owner->m_profile.hasRoomInstanceTransforms;
-            drawGmsSelectionBox(p, instanceWorldCorners(inst), inst.locked, showHandles);
+        if (m_owner->activeTabIndex() != 2) {
+            for (int idx : m_owner->m_selectedInstances) {
+                if (idx < 0 || idx >= m_owner->m_room.instances.size()) continue;
+                const auto& inst = m_owner->m_room.instances[idx];
+                const bool showHandles = !inst.locked && m_owner->m_profile.hasRoomInstanceTransforms;
+                drawGmsSelectionBox(p, instanceWorldCorners(inst), inst.locked, showHandles);
+            }
         }
-        if (m_owner->m_selectedTile >= 0 && m_owner->m_selectedTile < m_owner->m_room.tiles.size()) {
+        if (m_owner->activeTabIndex() == 2 &&
+            m_owner->m_selectedTile >= 0 && m_owner->m_selectedTile < m_owner->m_room.tiles.size()) {
             const auto& tile = m_owner->m_room.tiles[m_owner->m_selectedTile];
-            const bool showHandles = !tile.locked && m_owner->m_profile.hasRoomInstanceTransforms;
-            drawGmsSelectionBox(p, tileWorldCorners(tile), tile.locked, showHandles);
+            if (tile.depth == m_owner->m_activeTileDepth) {
+                const bool showHandles = !tile.locked && m_owner->m_profile.hasRoomInstanceTransforms;
+                drawGmsSelectionBox(p, tileWorldCorners(tile), tile.locked, showHandles);
+            }
         }
     }
 
@@ -1774,7 +1782,7 @@ protected:
                         if (shift) {
                             for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
                                 const auto& t = m_owner->m_room.tiles[i];
-                                if (!t.locked && (!m_owner->m_hideOtherTileLayers || t.depth == m_owner->m_activeTileDepth) &&
+                                if (!t.locked && t.depth == m_owner->m_activeTileDepth &&
                                     tileWorldRect(t).contains(rp)) {
                                     m_owner->m_room.tiles.removeAt(i);
                                 }
@@ -1788,7 +1796,8 @@ protected:
                     }
                     m_rightDeleting = shift;
                 } else {
-                    m_owner->showTileContextMenu(ev->globalPosition().toPoint(), snapRoomPoint(rp, alt), hit);
+                    m_owner->showTileContextMenu(ev->globalPosition().toPoint(),
+                                                 QPoint(qFloor(rp.x()), qFloor(rp.y())), hit);
                 }
             } else {
                 const int hit = hitTopInstance(rp);
@@ -2066,13 +2075,18 @@ protected:
             placeTileAt(snapRoomPoint(rp, alt), true);
         } else if (m_rightDeleting && (ev->buttons() & Qt::RightButton)) {
             if (onTilesTab) {
+                bool removedAny = false;
                 for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
                     const auto& t = m_owner->m_room.tiles[i];
-                    if (!t.locked && (!m_owner->m_hideOtherTileLayers || t.depth == m_owner->m_activeTileDepth) &&
+                    if (!t.locked && t.depth == m_owner->m_activeTileDepth &&
                         tileWorldRect(t).contains(rp)) {
                         m_owner->m_room.tiles.removeAt(i);
-                        m_owner->setDirty(true);
+                        removedAny = true;
                     }
+                }
+                if (removedAny) {
+                    m_owner->m_selectedTile = -1;
+                    m_owner->setDirty(true);
                 }
             } else {
                 for (int i = m_owner->m_room.instances.size() - 1; i >= 0; --i) {
@@ -2561,6 +2575,15 @@ void RoomEditorForm::setActiveTab(int index) {
     if (m_tabBar) {
         m_tabBar->setCurrentIndex(index);
     }
+    if (index == 2) {
+        if (!m_selectedInstances.isEmpty() || m_primaryInstance >= 0) {
+            m_selectedInstances.clear();
+            m_primaryInstance = -1;
+            refreshObjectTabInspector();
+        }
+    } else {
+        m_selectedTile = -1;
+    }
     refreshCanvasAndMinimap();
 }
 
@@ -2984,7 +3007,9 @@ void RoomEditorForm::buildTilesTab(QWidget* page) {
     m_tileYEdit->setValidator(new QIntValidator(-999999, 999999, m_tileYEdit));
 
     auto applyTilePos = [this]() {
-        if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size() && !m_room.tiles[m_selectedTile].locked) {
+        if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size() &&
+            !m_room.tiles[m_selectedTile].locked &&
+            m_room.tiles[m_selectedTile].depth == m_activeTileDepth) {
             pushUndoSnapshot();
             m_room.tiles[m_selectedTile].x = m_tileXEdit->text().toInt();
             m_room.tiles[m_selectedTile].y = m_tileYEdit->text().toInt();
@@ -3037,6 +3062,7 @@ void RoomEditorForm::buildTilesTab(QWidget* page) {
     connect(m_layerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
         if (!m_updatingUi && idx >= 0 && idx < m_tileLayers.size()) {
             m_activeTileDepth = m_tileLayers[idx];
+            m_selectedTile = -1;
             refreshCanvasAndMinimap();
         }
     });
@@ -3050,6 +3076,7 @@ void RoomEditorForm::buildTilesTab(QWidget* page) {
                                         newDepth, -10000000, 10000000, &newDepth)) {
             if (!m_tileLayers.contains(newDepth)) m_tileLayers.append(newDepth);
             m_activeTileDepth = newDepth;
+            m_selectedTile = -1;
             refreshTileLayersCombo();
             refreshCanvasAndMinimap();
         }
@@ -3066,6 +3093,7 @@ void RoomEditorForm::buildTilesTab(QWidget* page) {
         m_tileLayers.removeAll(m_activeTileDepth);
         if (m_tileLayers.isEmpty()) m_tileLayers.append(1000000);
         m_activeTileDepth = m_tileLayers.first();
+        m_selectedTile = -1;
         setDirty(true);
         refreshTileLayersCombo();
         refreshCanvasAndMinimap();
@@ -3467,6 +3495,7 @@ void RoomEditorForm::loadUiFromModel() {
         m_activeTileset = m_room.tiles.first().bgName;
         m_tilesetNamePanel->setText(m_activeTileset);
         m_tileSelector->setBackground(m_project->backgrounds.findByName(m_activeTileset));
+        m_selectedTileRect = m_tileSelector->selectedRect();
     }
 
     // Backgrounds tab
@@ -3650,6 +3679,10 @@ void RoomEditorForm::performUndo() {
     m_selectedInstances.clear();
     m_primaryInstance = -1;
     m_selectedTile = -1;
+    for (const auto& t : m_room.tiles) {
+        if (!m_tileLayers.contains(t.depth)) m_tileLayers.append(t.depth);
+    }
+    refreshTileLayersCombo();
     m_actUndo->setEnabled(!m_undoStack.isEmpty());
     setDirty(true);
     refreshObjectTabInspector();
@@ -3890,7 +3923,7 @@ void RoomEditorForm::onShiftRoom() {
     const bool onTiles = (activeTabIndex() == 2);
     if (onTiles) {
         for (auto& t : m_room.tiles) {
-            if (!t.locked && (!m_hideOtherTileLayers || t.depth == m_activeTileDepth)) {
+            if (!t.locked && t.depth == m_activeTileDepth) {
                 t.x += dx;
                 t.y += dy;
             }
@@ -3911,7 +3944,9 @@ void RoomEditorForm::onShiftRoom() {
 void RoomEditorForm::onLockAll(bool lock) {
     pushUndoSnapshot();
     if (activeTabIndex() == 2) {
-        for (auto& t : m_room.tiles) t.locked = lock;
+        for (auto& t : m_room.tiles) {
+            if (t.depth == m_activeTileDepth) t.locked = lock;
+        }
     } else {
         for (auto& inst : m_room.instances) inst.locked = lock;
     }
@@ -3921,12 +3956,31 @@ void RoomEditorForm::onLockAll(bool lock) {
 
 void RoomEditorForm::onSortInstances(bool byX) {
     pushUndoSnapshot();
-    std::stable_sort(m_room.instances.begin(), m_room.instances.end(),
-                     [byX](const RoomInstance& a, const RoomInstance& b) {
-                         return byX ? (a.x < b.x) : (a.y < b.y);
-                     });
-    m_selectedInstances.clear();
-    m_primaryInstance = -1;
+    if (activeTabIndex() == 2) {
+        QVector<int> layerIndices;
+        QVector<RoomTile> layerTiles;
+        for (int i = 0; i < m_room.tiles.size(); ++i) {
+            if (m_room.tiles[i].depth == m_activeTileDepth) {
+                layerIndices.append(i);
+                layerTiles.append(m_room.tiles[i]);
+            }
+        }
+        std::stable_sort(layerTiles.begin(), layerTiles.end(),
+                         [byX](const RoomTile& a, const RoomTile& b) {
+                             return byX ? (a.x < b.x) : (a.y < b.y);
+                         });
+        for (int i = 0; i < layerIndices.size(); ++i) {
+            m_room.tiles[layerIndices[i]] = layerTiles[i];
+        }
+        m_selectedTile = -1;
+    } else {
+        std::stable_sort(m_room.instances.begin(), m_room.instances.end(),
+                         [byX](const RoomInstance& a, const RoomInstance& b) {
+                             return byX ? (a.x < b.x) : (a.y < b.y);
+                         });
+        m_selectedInstances.clear();
+        m_primaryInstance = -1;
+    }
     setDirty(true);
     refreshCanvasAndMinimap();
 }
@@ -4124,7 +4178,7 @@ void RoomEditorForm::showTileContextMenu(const QPoint& globalPos, const QPoint& 
         pushUndoSnapshot();
         for (int i = m_room.tiles.size() - 1; i >= 0; --i) {
             const auto& t = m_room.tiles[i];
-            if (!t.locked && (!m_hideOtherTileLayers || t.depth == m_activeTileDepth) &&
+            if (!t.locked && t.depth == m_activeTileDepth &&
                 tileWorldRect(t).contains(roomPos)) {
                 m_room.tiles.removeAt(i);
             }
@@ -4320,7 +4374,9 @@ void RoomEditorForm::pasteClipboardInstances(const QPoint& nearRoomPos) {
 
 void RoomEditorForm::deleteSelectedEntities() {
     if (activeTabIndex() == 2) {
-        if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size() && !m_room.tiles[m_selectedTile].locked) {
+        if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size() &&
+            !m_room.tiles[m_selectedTile].locked &&
+            m_room.tiles[m_selectedTile].depth == m_activeTileDepth) {
             pushUndoSnapshot();
             m_room.tiles.removeAt(m_selectedTile);
             m_selectedTile = -1;

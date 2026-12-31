@@ -1,6 +1,7 @@
 #include "core/ToolchainRunner.h"
 #include "core/Gm8ExtensionManager.h"
 #include "compiler/CompilerDriver.h"
+#include "formats/ArchiveExtractor.h"
 #include "formats/FontAtlasBaker.h"
 
 #include <QCoreApplication>
@@ -9,11 +10,27 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QMetaObject>
+#include <QPainter>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringConverter>
+#include <QUuid>
+#include <QtEndian>
+
+#include <cstring>
+#include <functional>
+#include <vector>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace gmide {
 
@@ -66,6 +83,684 @@ void ensureExecutablePermissions(const QString& filePath) {
     Q_UNUSED(filePath);
 #endif
 }
+
+struct GmsWindowsPackageMeta {
+    QString iconPath;
+    QString splashPath;
+    bool useSplash = true;
+    uint16_t verMajor = 1;
+    uint16_t verMinor = 0;
+    uint16_t verRelease = 0;
+    uint16_t verBuild = 0;
+    QString company;
+    QString product;
+    QString copyright;
+    QString description;
+};
+
+QString resolveProjectRelativeAsset(const QString& projectPath, QString rel) {
+    rel = rel.trimmed();
+    if (rel.isEmpty()) return {};
+    rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (QFileInfo(rel).isAbsolute()) return rel;
+    if (projectPath.isEmpty()) return {};
+    return QDir(QFileInfo(projectPath).absolutePath()).filePath(rel);
+}
+
+bool parseConfigBool(const GmsConfig* cfg, const QString& key, bool defVal) {
+    if (!cfg) return defVal;
+    const QString v = cfg->optionValue(key).trimmed().toLower();
+    if (v.isEmpty()) return defVal;
+    if (v == QStringLiteral("true") || v == QStringLiteral("1") || v == QStringLiteral("-1")) return true;
+    if (v == QStringLiteral("false") || v == QStringLiteral("0")) return false;
+    return defVal;
+}
+
+GmsWindowsPackageMeta extractGmsWindowsMetadata(const BuildRequest& req, const QString& fallbackGameName) {
+    GmsWindowsPackageMeta meta;
+    meta.product = fallbackGameName;
+    meta.description = fallbackGameName;
+
+    const GmsConfig* cfg = nullptr;
+    if (req.projectSnapshot) {
+        const QString wantCfg = req.configName.isEmpty() ? QStringLiteral("Default") : req.configName;
+        for (const auto& c : req.projectSnapshot->gmsConfigs) {
+            if (c.name == wantCfg) {
+                cfg = &c;
+                break;
+            }
+        }
+        if (!cfg && !req.projectSnapshot->gmsConfigs.isEmpty()) {
+            cfg = &req.projectSnapshot->gmsConfigs.first();
+        }
+    }
+
+    // Parse version from BuildRequest::versionString first, then active config split fields
+    const QStringList vParts = req.versionString.split(QLatin1Char('.'));
+    if (vParts.size() >= 1 && !vParts[0].isEmpty()) meta.verMajor = static_cast<uint16_t>(qBound(0, vParts[0].toInt(), 65535));
+    if (vParts.size() >= 2 && !vParts[1].isEmpty()) meta.verMinor = static_cast<uint16_t>(qBound(0, vParts[1].toInt(), 65535));
+    if (vParts.size() >= 3 && !vParts[2].isEmpty()) meta.verRelease = static_cast<uint16_t>(qBound(0, vParts[2].toInt(), 65535));
+    if (vParts.size() >= 4 && !vParts[3].isEmpty()) meta.verBuild = static_cast<uint16_t>(qBound(0, vParts[3].toInt(), 65535));
+
+    if (cfg) {
+        auto opt = [&](const QString& primary, const QString& secondary = QString()) -> QString {
+            QString v = cfg->optionValue(primary).trimmed();
+            if (v.isEmpty() && !secondary.isEmpty()) v = cfg->optionValue(secondary).trimmed();
+            return v;
+        };
+        auto hasOpt = [&](const QString& key) -> bool {
+            for (const auto& kv : cfg->options) {
+                if (kv.first == key) return true;
+            }
+            return false;
+        };
+        if (hasOpt(QStringLiteral("option_windows_major_version"))) {
+            meta.verMajor = static_cast<uint16_t>(qBound(0, opt(QStringLiteral("option_windows_major_version")).toInt(), 65535));
+            meta.verMinor = static_cast<uint16_t>(qBound(0, opt(QStringLiteral("option_windows_mainor_version")).toInt(), 65535));
+            meta.verRelease = static_cast<uint16_t>(qBound(0, opt(QStringLiteral("option_windows_release_version")).toInt(), 65535));
+            meta.verBuild = static_cast<uint16_t>(qBound(0, opt(QStringLiteral("option_windows_build_version")).toInt(), 65535));
+        }
+        meta.company = opt(QStringLiteral("option_windows_company_info"), QStringLiteral("option_version_company"));
+        const QString prod = opt(QStringLiteral("option_windows_product_info"), QStringLiteral("option_version_product"));
+        if (!prod.isEmpty()) meta.product = prod;
+        meta.copyright = opt(QStringLiteral("option_windows_copyright_info"), QStringLiteral("option_version_copyright"));
+        const QString desc = opt(QStringLiteral("option_windows_description_info"), QStringLiteral("option_version_description"));
+        if (!desc.isEmpty()) meta.description = desc;
+
+        meta.useSplash = parseConfigBool(cfg, QStringLiteral("option_windows_use_splash"), true);
+        const QString iconOpt = opt(QStringLiteral("option_windows_game_icon"));
+        const QString splashOpt = opt(QStringLiteral("option_windows_splash_screen"));
+        meta.iconPath = resolveProjectRelativeAsset(req.projectPath, iconOpt);
+        meta.splashPath = resolveProjectRelativeAsset(req.projectPath, splashOpt);
+    }
+
+    // Standard GMS 1.4 fallback paths if config didn't specify them explicitly
+    if (meta.iconPath.isEmpty() && !req.projectPath.isEmpty()) {
+        const QString cfgDir = req.configName.isEmpty() ? QStringLiteral("Default") : req.configName;
+        const QString cand = resolveProjectRelativeAsset(
+            req.projectPath, QStringLiteral("Configs/%1/windows/runner_icon.ico").arg(cfgDir));
+        if (QFileInfo::exists(cand)) meta.iconPath = cand;
+    }
+    if (meta.splashPath.isEmpty() && !req.projectPath.isEmpty()) {
+        const QString cfgDir = req.configName.isEmpty() ? QStringLiteral("Default") : req.configName;
+        const QString cand = resolveProjectRelativeAsset(
+            req.projectPath, QStringLiteral("Configs/%1/windows/splash.png").arg(cfgDir));
+        if (QFileInfo::exists(cand)) meta.splashPath = cand;
+    }
+    return meta;
+}
+
+#ifdef Q_OS_WIN
+#pragma pack(push, 1)
+struct WinIcoFileHeader {
+    uint16_t reserved;
+    uint16_t type;
+    uint16_t count;
+};
+struct WinIcoDirEntry {
+    uint8_t width;
+    uint8_t height;
+    uint8_t colorCount;
+    uint8_t reserved;
+    uint16_t planes;
+    uint16_t bitCount;
+    uint32_t bytesInRes;
+    uint32_t imageOffset;
+};
+struct WinGrpIconDirEntry {
+    uint8_t width;
+    uint8_t height;
+    uint8_t colorCount;
+    uint8_t reserved;
+    uint16_t planes;
+    uint16_t bitCount;
+    uint32_t bytesInRes;
+    uint16_t id;
+};
+#pragma pack(pop)
+
+QByteArray encodeQImageToIco(const QImage& src) {
+    if (src.isNull()) return {};
+    const int sizes[2] = {32, 16};
+    std::vector<QByteArray> dibs;
+    dibs.reserve(2);
+    for (int sz : sizes) {
+        const QImage img = src.scaled(sz, sz, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                               .convertToFormat(QImage::Format_ARGB32);
+        QImage canvas(sz, sz, QImage::Format_ARGB32);
+        canvas.fill(Qt::transparent);
+        {
+            QPainter p(&canvas);
+            p.drawImage((sz - img.width()) / 2, (sz - img.height()) / 2, img);
+        }
+        const int maskRowBytes = ((sz + 31) / 32) * 4;
+        const int xorBytes = sz * sz * 4;
+        const int andBytes = maskRowBytes * sz;
+        QByteArray dib;
+        dib.resize(40 + xorBytes + andBytes);
+        dib.fill(0);
+        auto* p32 = reinterpret_cast<uint32_t*>(dib.data());
+        p32[0] = 40;
+        p32[1] = static_cast<uint32_t>(sz);
+        p32[2] = static_cast<uint32_t>(sz * 2);
+        reinterpret_cast<uint16_t*>(dib.data() + 12)[0] = 1;
+        reinterpret_cast<uint16_t*>(dib.data() + 14)[0] = 32;
+        p32[5] = static_cast<uint32_t>(xorBytes + andBytes);
+
+        uint8_t* xorPtr = reinterpret_cast<uint8_t*>(dib.data() + 40);
+        uint8_t* andPtr = xorPtr + xorBytes;
+        for (int y = 0; y < sz; ++y) {
+            const QRgb* scan = reinterpret_cast<const QRgb*>(canvas.constScanLine(sz - 1 - y));
+            uint8_t* dstXor = xorPtr + y * sz * 4;
+            uint8_t* dstAnd = andPtr + y * maskRowBytes;
+            for (int x = 0; x < sz; ++x) {
+                const QRgb px = scan[x];
+                dstXor[x * 4 + 0] = static_cast<uint8_t>(qBlue(px));
+                dstXor[x * 4 + 1] = static_cast<uint8_t>(qGreen(px));
+                dstXor[x * 4 + 2] = static_cast<uint8_t>(qRed(px));
+                dstXor[x * 4 + 3] = static_cast<uint8_t>(qAlpha(px));
+                if (qAlpha(px) < 128) {
+                    dstAnd[x / 8] |= static_cast<uint8_t>(0x80u >> (x & 7));
+                }
+            }
+        }
+        dibs.push_back(std::move(dib));
+    }
+
+    WinIcoFileHeader hdr{0, 1, static_cast<uint16_t>(dibs.size())};
+    uint32_t offset = static_cast<uint32_t>(sizeof(WinIcoFileHeader) + dibs.size() * sizeof(WinIcoDirEntry));
+    QByteArray out;
+    out.append(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+    for (size_t i = 0; i < dibs.size(); ++i) {
+        WinIcoDirEntry e{};
+        e.width = static_cast<uint8_t>(sizes[i]);
+        e.height = static_cast<uint8_t>(sizes[i]);
+        e.planes = 1;
+        e.bitCount = 32;
+        e.bytesInRes = static_cast<uint32_t>(dibs[i].size());
+        e.imageOffset = offset;
+        offset += e.bytesInRes;
+        out.append(reinterpret_cast<const char*>(&e), sizeof(e));
+    }
+    for (const auto& d : dibs) out.append(d);
+    return out;
+}
+
+struct EnumPeResEntry {
+    bool isInt = false;
+    WORD intId = 0;
+    std::wstring strName;
+    std::vector<WORD> langs;
+};
+
+BOOL CALLBACK enumPeLangProc(HMODULE, LPCWSTR, LPCWSTR, WORD lang, LONG_PTR lParam) {
+    auto* langs = reinterpret_cast<std::vector<WORD>*>(lParam);
+    langs->push_back(lang);
+    return TRUE;
+}
+
+BOOL CALLBACK enumPeNameProc(HMODULE hMod, LPCWSTR type, LPWSTR name, LONG_PTR lParam) {
+    auto* out = reinterpret_cast<std::vector<EnumPeResEntry>*>(lParam);
+    EnumPeResEntry entry;
+    if (IS_INTRESOURCE(name)) {
+        entry.isInt = true;
+        entry.intId = static_cast<WORD>(reinterpret_cast<uintptr_t>(name));
+    } else {
+        entry.isInt = false;
+        entry.strName = name;
+    }
+    EnumResourceLanguagesW(hMod, type, name, enumPeLangProc, reinterpret_cast<LONG_PTR>(&entry.langs));
+    out->push_back(std::move(entry));
+    return TRUE;
+}
+
+// Builds a standard Win32 RT_VERSION (VS_VERSIONINFO) resource payload
+QByteArray buildWin32VersionInfoBlob(const GmsWindowsPackageMeta& meta,
+                                     const QString& internalName,
+                                     const QString& originalFilename) {
+    auto align4 = [](QByteArray& b) {
+        while ((b.size() & 3) != 0) b.append('\0');
+    };
+    auto appendU16 = [](QByteArray& b, uint16_t v) {
+        char buf[2];
+        qToLittleEndian(v, buf);
+        b.append(buf, 2);
+    };
+    auto appendU32 = [](QByteArray& b, uint32_t v) {
+        char buf[4];
+        qToLittleEndian(v, buf);
+        b.append(buf, 4);
+    };
+    auto appendUtf16Z = [&](QByteArray& b, const QString& s) {
+        const auto u = s.utf16();
+        for (int i = 0; i < s.size(); ++i) appendU16(b, u[i]);
+        appendU16(b, 0);
+    };
+    auto makeStringEntry = [&](const QString& key, const QString& val) -> QByteArray {
+        QByteArray b;
+        appendU16(b, 0);                                    // wLength (patched below)
+        appendU16(b, static_cast<uint16_t>(val.size() + 1)); // wValueLength in WCHARs incl. NUL
+        appendU16(b, 1);                                    // wType = text
+        appendUtf16Z(b, key);
+        align4(b);
+        appendUtf16Z(b, val);
+        const uint16_t len = static_cast<uint16_t>(b.size());
+        qToLittleEndian(len, b.data());
+        return b;
+    };
+
+    const QString verStr = QStringLiteral("%1.%2.%3.%4")
+                               .arg(meta.verMajor)
+                               .arg(meta.verMinor)
+                               .arg(meta.verRelease)
+                               .arg(meta.verBuild);
+
+    // StringTable "040904b0" (US English, Unicode)
+    QByteArray strTable;
+    appendU16(strTable, 0);
+    appendU16(strTable, 0);
+    appendU16(strTable, 1);
+    appendUtf16Z(strTable, QStringLiteral("040904b0"));
+    align4(strTable);
+
+    const QVector<QPair<QString, QString>> kv = {
+        {QStringLiteral("CompanyName"), meta.company},
+        {QStringLiteral("FileDescription"), meta.description},
+        {QStringLiteral("FileVersion"), verStr},
+        {QStringLiteral("InternalName"), internalName},
+        {QStringLiteral("LegalCopyright"), meta.copyright},
+        {QStringLiteral("OriginalFilename"), originalFilename},
+        {QStringLiteral("ProductName"), meta.product},
+        {QStringLiteral("ProductVersion"), verStr},
+    };
+    for (int i = 0; i < kv.size(); ++i) {
+        if (i > 0) align4(strTable);
+        strTable.append(makeStringEntry(kv[i].first, kv[i].second));
+    }
+    qToLittleEndian(static_cast<uint16_t>(strTable.size()), strTable.data());
+
+    // StringFileInfo
+    QByteArray sfi;
+    appendU16(sfi, 0);
+    appendU16(sfi, 0);
+    appendU16(sfi, 1);
+    appendUtf16Z(sfi, QStringLiteral("StringFileInfo"));
+    align4(sfi);
+    sfi.append(strTable);
+    qToLittleEndian(static_cast<uint16_t>(sfi.size()), sfi.data());
+
+    // Var "Translation" = (0x0409, 0x04B0)
+    QByteArray varNode;
+    appendU16(varNode, 0);
+    appendU16(varNode, 4); // 4 bytes binary value
+    appendU16(varNode, 0); // wType = binary
+    appendUtf16Z(varNode, QStringLiteral("Translation"));
+    align4(varNode);
+    appendU16(varNode, 0x0409u);
+    appendU16(varNode, 0x04B0u);
+    qToLittleEndian(static_cast<uint16_t>(varNode.size()), varNode.data());
+
+    // VarFileInfo
+    QByteArray vfi;
+    appendU16(vfi, 0);
+    appendU16(vfi, 0);
+    appendU16(vfi, 1);
+    appendUtf16Z(vfi, QStringLiteral("VarFileInfo"));
+    align4(vfi);
+    vfi.append(varNode);
+    qToLittleEndian(static_cast<uint16_t>(vfi.size()), vfi.data());
+
+    // Root VS_VERSION_INFO
+    QByteArray root;
+    appendU16(root, 0);  // wLength (patched below)
+    appendU16(root, 52); // sizeof(VS_FIXEDFILEINFO)
+    appendU16(root, 0);  // wType = binary
+    appendUtf16Z(root, QStringLiteral("VS_VERSION_INFO"));
+    align4(root);
+
+    // VS_FIXEDFILEINFO (52 bytes)
+    const uint32_t verMS = (static_cast<uint32_t>(meta.verMajor) << 16) | static_cast<uint32_t>(meta.verMinor);
+    const uint32_t verLS = (static_cast<uint32_t>(meta.verRelease) << 16) | static_cast<uint32_t>(meta.verBuild);
+    appendU32(root, 0xFEEF04BDu); // dwSignature
+    appendU32(root, 0x00010000u); // dwStrucVersion
+    appendU32(root, verMS);       // dwFileVersionMS
+    appendU32(root, verLS);       // dwFileVersionLS
+    appendU32(root, verMS);       // dwProductVersionMS
+    appendU32(root, verLS);       // dwProductVersionLS
+    appendU32(root, 0x0000003Fu); // dwFileFlagsMask
+    appendU32(root, 0x00000000u); // dwFileFlags
+    appendU32(root, 0x00040004u); // dwFileOS = VOS_NT_WINDOWS32
+    appendU32(root, 0x00000001u); // dwFileType = VFT_APP
+    appendU32(root, 0x00000000u); // dwFileSubtype
+    appendU32(root, 0x00000000u); // dwFileDateMS
+    appendU32(root, 0x00000000u); // dwFileDateLS
+
+    align4(root);
+    root.append(sfi);
+    align4(root);
+    root.append(vfi);
+    qToLittleEndian(static_cast<uint16_t>(root.size()), root.data());
+    return root;
+}
+
+void patchPeIconAndVersionWin(const QString& exePath,
+                              const GmsWindowsPackageMeta& meta,
+                              const QString& internalName,
+                              const QString& originalFilename) {
+    if (!QFileInfo::exists(exePath)) return;
+
+    // Load replacement icon bytes (if configured and readable)
+    QByteArray icoBytes;
+    if (!meta.iconPath.isEmpty() && QFileInfo::exists(meta.iconPath)) {
+        QFile f(meta.iconPath);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray raw = f.readAll();
+            bool validIco = false;
+            if (raw.size() >= static_cast<int>(sizeof(WinIcoFileHeader) + sizeof(WinIcoDirEntry))) {
+                WinIcoFileHeader hdr{};
+                std::memcpy(&hdr, raw.constData(), sizeof(hdr));
+                if (hdr.reserved == 0 && hdr.type == 1 && hdr.count > 0 && hdr.count <= 32) {
+                    const size_t dirEnd = sizeof(WinIcoFileHeader) + static_cast<size_t>(hdr.count) * sizeof(WinIcoDirEntry);
+                    if (static_cast<size_t>(raw.size()) >= dirEnd) {
+                        icoBytes = raw;
+                        validIco = true;
+                    }
+                }
+            }
+            if (!validIco) {
+                QImage img;
+                if (img.loadFromData(raw)) {
+                    icoBytes = encodeQImageToIco(img);
+                }
+            }
+        }
+    }
+
+    const std::wstring wpath = QDir::toNativeSeparators(exePath).toStdWString();
+
+    // 1. Inspect existing RT_GROUP_ICON, RT_ICON, RT_VERSION entries and immediately FreeLibrary
+    std::vector<EnumPeResEntry> existingGroups;
+    std::vector<EnumPeResEntry> existingIcons;
+    std::vector<EnumPeResEntry> existingVersions;
+    if (HMODULE hMod = LoadLibraryExW(wpath.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE)) {
+        EnumResourceNamesW(hMod, RT_GROUP_ICON, enumPeNameProc, reinterpret_cast<LONG_PTR>(&existingGroups));
+        EnumResourceNamesW(hMod, RT_ICON, enumPeNameProc, reinterpret_cast<LONG_PTR>(&existingIcons));
+        EnumResourceNamesW(hMod, RT_VERSION, enumPeNameProc, reinterpret_cast<LONG_PTR>(&existingVersions));
+        FreeLibrary(hMod);
+    }
+
+    HANDLE hUpd = BeginUpdateResourceW(wpath.c_str(), FALSE);
+    if (!hUpd) return;
+
+    bool ok = true;
+
+    // 2. Replace icon group + icon images under the binary's original primary group ID
+    //    (e.g. #152 for GMS Runner.exe, #3000 for IExpress wextract.exe)
+    if (!icoBytes.isEmpty()) {
+        WinIcoFileHeader hdr{};
+        std::memcpy(&hdr, icoBytes.constData(), sizeof(hdr));
+
+        // Remove all existing RT_GROUP_ICON & RT_ICON resources across all languages
+        for (const auto& g : existingGroups) {
+            LPCWSTR gName = g.isInt ? MAKEINTRESOURCEW(g.intId) : g.strName.c_str();
+            for (WORD lang : g.langs) {
+                UpdateResourceW(hUpd, RT_GROUP_ICON, gName, lang, nullptr, 0);
+            }
+        }
+        for (const auto& ic : existingIcons) {
+            LPCWSTR iName = ic.isInt ? MAKEINTRESOURCEW(ic.intId) : ic.strName.c_str();
+            for (WORD lang : ic.langs) {
+                UpdateResourceW(hUpd, RT_ICON, iName, lang, nullptr, 0);
+            }
+        }
+
+        const bool useIntGrp = existingGroups.empty() ? true : existingGroups.front().isInt;
+        const WORD grpIntId = existingGroups.empty() ? static_cast<WORD>(1) : existingGroups.front().intId;
+        const std::wstring grpStrName = existingGroups.empty() ? std::wstring() : existingGroups.front().strName;
+        const WORD iconLang = (!existingGroups.empty() && !existingGroups.front().langs.empty())
+                                  ? existingGroups.front().langs.front()
+                                  : MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+
+        std::vector<uint8_t> grpBuf(sizeof(WinIcoFileHeader) + static_cast<size_t>(hdr.count) * sizeof(WinGrpIconDirEntry));
+        std::memcpy(grpBuf.data(), &hdr, sizeof(hdr));
+
+        bool iconOk = true;
+        for (uint16_t i = 0; i < hdr.count; ++i) {
+            WinIcoDirEntry e{};
+            std::memcpy(&e, icoBytes.constData() + sizeof(WinIcoFileHeader) + i * sizeof(WinIcoDirEntry), sizeof(e));
+            if (e.imageOffset + e.bytesInRes > static_cast<uint32_t>(icoBytes.size())) {
+                iconOk = false;
+                break;
+            }
+            const uint16_t resId = static_cast<uint16_t>(1 + i);
+            WinGrpIconDirEntry ge{};
+            ge.width = e.width;
+            ge.height = e.height;
+            ge.colorCount = e.colorCount;
+            ge.reserved = 0;
+            ge.planes = e.planes ? e.planes : 1;
+            ge.bitCount = e.bitCount ? e.bitCount : 32;
+            ge.bytesInRes = e.bytesInRes;
+            ge.id = resId;
+            std::memcpy(grpBuf.data() + sizeof(WinIcoFileHeader) + i * sizeof(WinGrpIconDirEntry), &ge, sizeof(ge));
+
+            if (!UpdateResourceW(hUpd, RT_ICON, MAKEINTRESOURCEW(resId), iconLang,
+                                 const_cast<char*>(icoBytes.constData() + e.imageOffset), e.bytesInRes)) {
+                iconOk = false;
+                break;
+            }
+        }
+        if (iconOk) {
+            LPCWSTR targetGrp = useIntGrp ? MAKEINTRESOURCEW(grpIntId) : grpStrName.c_str();
+            if (!UpdateResourceW(hUpd, RT_GROUP_ICON, targetGrp, iconLang,
+                                 grpBuf.data(), static_cast<DWORD>(grpBuf.size()))) {
+                iconOk = false;
+            }
+        }
+        if (!iconOk) ok = false;
+    }
+
+    // 3. Replace RT_VERSION #1 with project version/metadata
+    {
+        for (const auto& v : existingVersions) {
+            LPCWSTR vName = v.isInt ? MAKEINTRESOURCEW(v.intId) : v.strName.c_str();
+            for (WORD lang : v.langs) {
+                UpdateResourceW(hUpd, RT_VERSION, vName, lang, nullptr, 0);
+            }
+        }
+        QByteArray verBlob = buildWin32VersionInfoBlob(meta, internalName, originalFilename);
+        const WORD verLang = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+        if (!UpdateResourceW(hUpd, RT_VERSION, MAKEINTRESOURCEW(1), verLang,
+                             verBlob.data(), static_cast<DWORD>(verBlob.size()))) {
+            ok = false;
+        }
+    }
+
+    EndUpdateResourceW(hUpd, ok ? FALSE : TRUE);
+}
+
+QString toIExpressNativePath(const QString& path) {
+    const QString native = QDir::toNativeSeparators(path);
+    bool allAscii = true;
+    for (QChar ch : native) {
+        if (ch.unicode() >= 128) {
+            allAscii = false;
+            break;
+        }
+    }
+    if (allAscii) return native;
+    const std::wstring w = native.toStdWString();
+    const DWORD needed = GetShortPathNameW(w.c_str(), nullptr, 0);
+    if (needed > 0) {
+        std::wstring shortBuf(needed, L'\0');
+        const DWORD len = GetShortPathNameW(w.c_str(), shortBuf.data(), needed);
+        if (len > 0 && len < needed) {
+            shortBuf.resize(len);
+            return QString::fromStdWString(shortBuf);
+        }
+    }
+    return native;
+}
+
+QString resolveWindowsIExpressExe() {
+    const QString sysRoot = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows"));
+    const QString wow64 = QDir(sysRoot).filePath(QStringLiteral("SysWOW64/iexpress.exe"));
+    if (QFileInfo::exists(wow64)) return QDir::toNativeSeparators(wow64);
+    const QString sys32 = QDir(sysRoot).filePath(QStringLiteral("System32/iexpress.exe"));
+    if (QFileInfo::exists(sys32)) return QDir::toNativeSeparators(sys32);
+    return {};
+}
+
+bool buildIExpressSingleExe(const QString& stageDir,
+                            const QString& innerExeName,
+                            const QString& finalDestPath,
+                            const QString& gameName,
+                            const GmsWindowsPackageMeta& meta,
+                            const std::function<void(const QString&)>& logFn,
+                            QString* errorOut) {
+    const QString iexpressExe = resolveWindowsIExpressExe();
+    if (iexpressExe.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Fatal Error: Windows IExpress.exe was not found in SystemRoot\\SysWOW64 or System32.");
+        return false;
+    }
+
+    // Warn if staging directory has nested subdirectories (IExpress only packs flat files)
+    const QStringList subDirs = QDir(stageDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (!subDirs.isEmpty() && logFn) {
+        logFn(QStringLiteral("Warning: Single runtime executable (IExpress) does not preserve Included Files subdirectories (%1). "
+                             "Use 'Compressed Applications zip (*.zip)' if your game relies on subfolders.")
+                  .arg(subDirs.join(QStringLiteral(", "))));
+    }
+
+    QStringList stageFiles = QDir(stageDir).entryList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+    if (stageFiles.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Staging directory contains no files to package.");
+        return false;
+    }
+    // Put innerExeName first as FILE0 for neatness
+    const int exeIdx = stageFiles.indexOf(innerExeName);
+    if (exeIdx > 0) {
+        stageFiles.move(exeIdx, 0);
+    }
+
+    const QString workDir = QDir(QDir::tempPath()).filePath(
+        QStringLiteral("gm_iexpress_%1").arg(QUuid::createUuid().toString(QUuid::Id128)));
+    if (!QDir().mkpath(workDir)) {
+        if (errorOut) *errorOut = QStringLiteral("Unable to create IExpress temp directory: %1").arg(workDir);
+        return false;
+    }
+    struct WorkDirGuard {
+        QString dir;
+        ~WorkDirGuard() {
+            if (!dir.isEmpty()) QDir(dir).removeRecursively();
+        }
+    } workGuard{workDir};
+
+    const QString tempOutExe = QDir(workDir).filePath(gameName + QStringLiteral(".exe"));
+    const QString sedPath = QDir(workDir).filePath(QStringLiteral("__SelfExtractingArchive_file__.sed"));
+    QString srcDirNative = toIExpressNativePath(stageDir);
+    if (!srcDirNative.endsWith(QLatin1Char('\\'))) srcDirNative += QLatin1Char('\\');
+    const QString targetNative = toIExpressNativePath(tempOutExe);
+
+    // Build exact GMS 1.4 IExpress directive (.sed)
+    QString sed;
+    sed += QStringLiteral("[Version]\r\n");
+    sed += QStringLiteral("Class=IEXPRESS\r\n");
+    sed += QStringLiteral("SEDVersion=3\r\n");
+    sed += QStringLiteral("[Options]\r\n");
+    sed += QStringLiteral("PackagePurpose=InstallApp\r\n");
+    sed += QStringLiteral("ShowInstallProgramWindow=1\r\n");
+    sed += QStringLiteral("HideExtractAnimation=1\r\n");
+    sed += QStringLiteral("UseLongFileName=1\r\n");
+    sed += QStringLiteral("InsideCompressed=0\r\n");
+    sed += QStringLiteral("CAB_FixedSize=0\r\n");
+    sed += QStringLiteral("CAB_ResvCodeSigning=0\r\n");
+    sed += QStringLiteral("RebootMode=N\r\n");
+    sed += QStringLiteral("InstallPrompt=%InstallPrompt%\r\n");
+    sed += QStringLiteral("DisplayLicense=%DisplayLicense%\r\n");
+    sed += QStringLiteral("FinishMessage=%FinishMessage%\r\n");
+    sed += QStringLiteral("TargetName=%TargetName%\r\n");
+    sed += QStringLiteral("FriendlyName=%FriendlyName%\r\n");
+    sed += QStringLiteral("AppLaunched=%AppLaunched%\r\n");
+    sed += QStringLiteral("PostInstallCmd=%PostInstallCmd%\r\n");
+    sed += QStringLiteral("AdminQuietInstCmd=%AdminQuietInstCmd%\r\n");
+    sed += QStringLiteral("UserQuietInstCmd=%UserQuietInstCmd%\r\n");
+    sed += QStringLiteral("SourceFiles=SourceFiles\r\n");
+    sed += QStringLiteral("[Strings]\r\n");
+    sed += QStringLiteral("InstallPrompt=\r\n");
+    sed += QStringLiteral("DisplayLicense=\r\n");
+    sed += QStringLiteral("FinishMessage=\r\n");
+    sed += QStringLiteral("TargetName=%1\r\n").arg(targetNative);
+    sed += QStringLiteral("FriendlyName=%1\r\n").arg(meta.product.isEmpty() ? gameName : meta.product);
+    sed += QStringLiteral("AppLaunched=%1\r\n").arg(innerExeName);
+    sed += QStringLiteral("PostInstallCmd=<None>\r\n");
+    sed += QStringLiteral("AdminQuietInstCmd=\r\n");
+    sed += QStringLiteral("UserQuietInstCmd=\r\n");
+    for (int i = 0; i < stageFiles.size(); ++i) {
+        sed += QStringLiteral("FILE%1=\"%2\"\r\n").arg(i).arg(stageFiles[i]);
+    }
+    sed += QStringLiteral("[SourceFiles]\r\n");
+    sed += QStringLiteral("SourceFiles0=%1\r\n").arg(srcDirNative);
+    sed += QStringLiteral("[SourceFiles0]\r\n");
+    for (int i = 0; i < stageFiles.size(); ++i) {
+        sed += QStringLiteral("%FILE%1%=\r\n").arg(i);
+    }
+
+    {
+        QFile sedFile(sedPath);
+        if (!sedFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            if (errorOut) *errorOut = QStringLiteral("Failed writing IExpress directive file: %1").arg(sedPath);
+            return false;
+        }
+        // IExpress uses ANSI GetPrivateProfileStringA -> write system local 8-bit encoding without UTF-8 BOM
+        sedFile.write(sed.toLocal8Bit());
+    }
+
+    if (logFn) {
+        logFn(QStringLiteral("Packaging single runtime executable via IExpress (%1 file(s))...").arg(stageFiles.size()));
+    }
+
+    QProcess proc;
+    proc.setWorkingDirectory(workDir);
+    proc.setProgram(iexpressExe);
+    proc.setArguments({QStringLiteral("/N"), QStringLiteral("/Q"),
+                       QStringLiteral("__SelfExtractingArchive_file__.sed")});
+    proc.start();
+    if (!proc.waitForStarted(15000)) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to start IExpress.exe: %1").arg(proc.errorString());
+        return false;
+    }
+    while (!proc.waitForFinished(50)) {
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+    }
+
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 || !QFileInfo::exists(tempOutExe) ||
+        QFileInfo(tempOutExe).size() <= 0) {
+        const QString errOut = QString::fromLocal8Bit(proc.readAllStandardError() + proc.readAllStandardOutput()).trimmed();
+        if (errorOut) {
+            *errorOut = QStringLiteral("IExpress packaging failed (exit code %1)%2")
+                            .arg(proc.exitCode())
+                            .arg(errOut.isEmpty() ? QString() : QStringLiteral(": ") + errOut);
+        }
+        return false;
+    }
+
+    // Patch outer self-extracting executable icon (#3000) and version info (#1)
+    patchPeIconAndVersionWin(tempOutExe, meta, gameName, QFileInfo(finalDestPath).fileName());
+
+    // Copy finished single executable to user's Unicode destination path
+    QDir().mkpath(QFileInfo(finalDestPath).absolutePath());
+    if (QFile::exists(finalDestPath) && !QFile::remove(finalDestPath)) {
+        if (errorOut) *errorOut = QStringLiteral("Cannot overwrite destination executable (file may be in use): %1").arg(finalDestPath);
+        return false;
+    }
+    if (!QFile::copy(tempOutExe, finalDestPath)) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to copy packaged executable to: %1").arg(finalDestPath);
+        return false;
+    }
+    return true;
+}
+#endif
 
 void parseVersionQuad(const QString& ver, int& mv, int& iv, int& rv, int& bv) {
     mv = 1;
@@ -871,52 +1566,145 @@ void ToolchainRunner::packageGmsExecutable() {
         return QFileInfo::exists(stdFile);
     };
 
-    // --- 1. Windows target export (.exe + data.win + d3dx9_43.dll) ---
+    // --- 1. Windows target export (Single runtime executable / Compressed zip / Unpacked folder) ---
     if (spec.machine == QStringLiteral("win")) {
-        const bool wantsExe = destInfo.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) == 0;
-        const QString targetDir = wantsExe ? destInfo.absolutePath() : destPath;
-        QDir().mkpath(targetDir);
+        const WindowsPackageFormat pkgFmt = m_activeRequest.windowsPackageFormat;
+        const bool isLooseDir = (pkgFmt == WindowsPackageFormat::LooseExecutable) &&
+                                (destInfo.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) != 0);
+
+        if (!isLooseDir && (m_resolvedRunner.isEmpty() || !QFileInfo::exists(m_resolvedRunner))) {
+            const QString msg = tr("Cannot create Windows executable: Runner.exe not found in runtime/gms/windows/.");
+            emit outputLine(msg);
+            emit statusChanged(tr("Export Failed"));
+            finishSession(false, -1, msg);
+            return;
+        }
+
+        // Prepare clean staging directory containing all runtime files
+        const QString stageDir = QDir(m_buildTempDir).filePath(QStringLiteral("pkg_stage"));
+        if (QDir(stageDir).exists()) {
+            QDir(stageDir).removeRecursively();
+        }
+        QDir().mkpath(stageDir);
+        struct StageCleanup {
+            QString dir;
+            ~StageCleanup() {
+                if (!dir.isEmpty()) QDir(dir).removeRecursively();
+            }
+        } stageGuard{stageDir};
 
         QString copyErr;
-        if (!copyDirectoryContents(m_buildOutputDir, targetDir, &copyErr)) {
+        if (!copyDirectoryContents(m_buildOutputDir, stageDir, &copyErr)) {
             emit outputLine(tr("Error copying build artifacts: %1").arg(copyErr));
             emit statusChanged(tr("Export Failed"));
             finishSession(false, -1, copyErr);
             return;
         }
+        // Never ship stale debug symbol files in packaged executables
+        for (const QString& dbgFile : QDir(stageDir).entryList({QStringLiteral("*.yydebug")}, QDir::Files)) {
+            QFile::remove(QDir(stageDir).filePath(dbgFile));
+        }
 
-        if (wantsExe) {
-            if (m_resolvedRunner.isEmpty() || !QFileInfo::exists(m_resolvedRunner)) {
-                const QString msg = tr("Cannot create Windows executable: Runner.exe not found in runtime/gms/windows/.");
+        if (!normalizeDataFile(stageDir)) {
+            const QString msg = tr("Compiler succeeded, but no .win data package was produced in: %1")
+                                    .arg(QDir::toNativeSeparators(m_buildOutputDir));
+            emit outputLine(msg);
+            emit statusChanged(tr("Export Failed"));
+            finishSession(false, -1, msg);
+            return;
+        }
+
+        const GmsWindowsPackageMeta meta = extractGmsWindowsMetadata(m_activeRequest, gameName);
+
+        // Copy splash.png when configured & enabled
+        if (meta.useSplash && !meta.splashPath.isEmpty() && QFileInfo::exists(meta.splashPath)) {
+            const QString splashDst = QDir(stageDir).filePath(QStringLiteral("splash.png"));
+            if (QFile::exists(splashDst)) QFile::remove(splashDst);
+            QFile::copy(meta.splashPath, splashDst);
+        }
+
+        // Copy D3DX9_43.dll alongside Runner.exe when present
+        if (!m_resolvedRunner.isEmpty()) {
+            const QString runnerDir = QFileInfo(m_resolvedRunner).absolutePath();
+            QString d3dxSrc = QDir(runnerDir).filePath(QStringLiteral("D3DX9_43.dll"));
+            if (!QFileInfo::exists(d3dxSrc)) {
+                d3dxSrc = QDir(runnerDir).filePath(QStringLiteral("d3dx9_43.dll"));
+            }
+            if (QFileInfo::exists(d3dxSrc)) {
+                const QString d3dxDst = QDir(stageDir).filePath(QStringLiteral("D3DX9_43.dll"));
+                if (!QFileInfo::exists(d3dxDst)) QFile::copy(d3dxSrc, d3dxDst);
+            }
+        }
+
+        const QString innerExeName =
+            (pkgFmt == WindowsPackageFormat::LooseExecutable && !isLooseDir)
+                ? destInfo.fileName()
+                : (gameName + QStringLiteral(".exe"));
+
+        if (!isLooseDir) {
+            const QString innerExePath = QDir(stageDir).filePath(innerExeName);
+            if (QFile::exists(innerExePath)) QFile::remove(innerExePath);
+            if (!QFile::copy(m_resolvedRunner, innerExePath)) {
+                const QString msg = tr("Failed to copy Runner executable to staging path: %1")
+                                        .arg(QDir::toNativeSeparators(innerExePath));
                 emit outputLine(msg);
                 emit statusChanged(tr("Export Failed"));
                 finishSession(false, -1, msg);
                 return;
             }
-            if (QFile::exists(destPath)) QFile::remove(destPath);
-            if (!QFile::copy(m_resolvedRunner, destPath)) {
-                const QString msg = tr("Failed to copy Runner executable to: %1").arg(QDir::toNativeSeparators(destPath));
-                emit outputLine(msg);
+#ifdef Q_OS_WIN
+            patchPeIconAndVersionWin(innerExePath, meta, gameName, innerExeName);
+#endif
+        }
+
+        if (pkgFmt == WindowsPackageFormat::SingleExecutable) {
+#ifdef Q_OS_WIN
+            QString sfxErr;
+            auto logFn = [this](const QString& line) { emit outputLine(line); };
+            if (!buildIExpressSingleExe(stageDir, innerExeName, destPath, gameName, meta, logFn, &sfxErr)) {
+                emit outputLine(sfxErr);
                 emit statusChanged(tr("Export Failed"));
-                finishSession(false, -1, msg);
+                finishSession(false, -1, sfxErr);
                 return;
             }
-            const QString d3dxSrc = QDir(QFileInfo(m_resolvedRunner).absolutePath()).filePath(QStringLiteral("d3dx9_43.dll"));
-            const QString d3dxDst = QDir(targetDir).filePath(QStringLiteral("d3dx9_43.dll"));
-            if (QFileInfo::exists(d3dxSrc) && !QFileInfo::exists(d3dxDst)) {
-                QFile::copy(d3dxSrc, d3dxDst);
-            }
-            if (!normalizeDataFile(targetDir)) {
-                const QString msg = tr("Compiler succeeded, but no .win data package was produced in: %1")
-                                        .arg(QDir::toNativeSeparators(targetDir));
-                emit outputLine(msg);
+            emit outputLine(tr("Created Windows single runtime executable: %1 (%2 bytes)")
+                                .arg(QDir::toNativeSeparators(destPath))
+                                .arg(QFileInfo(destPath).size()));
+#else
+            const QString msg = tr("Single runtime executable (*.exe) uses Windows IExpress and is only supported on Windows hosts. "
+                                   "Choose 'Compressed Applications zip (*.zip)' instead.");
+            emit outputLine(msg);
+            emit statusChanged(tr("Export Failed"));
+            finishSession(false, -1, msg);
+            return;
+#endif
+        } else if (pkgFmt == WindowsPackageFormat::CompressedZip) {
+            emit outputLine(tr("Compressing application archive: %1").arg(QDir::toNativeSeparators(destPath)));
+            QString zipErr;
+            if (!ArchiveExtractor::createZipFromDirectory(stageDir, destPath, &zipErr)) {
+                emit outputLine(tr("ZIP packaging failed: %1").arg(zipErr));
                 emit statusChanged(tr("Export Failed"));
-                finishSession(false, -1, msg);
+                finishSession(false, -1, zipErr);
                 return;
             }
-            emit outputLine(tr("Created Windows executable package: %1").arg(QDir::toNativeSeparators(destPath)));
+            emit outputLine(tr("Created compressed Windows application archive: %1 (%2 bytes)")
+                                .arg(QDir::toNativeSeparators(destPath))
+                                .arg(QFileInfo(destPath).size()));
         } else {
-            emit outputLine(tr("Exported build folder: %1").arg(QDir::toNativeSeparators(targetDir)));
+            const QString targetDir = isLooseDir ? destPath : destInfo.absolutePath();
+            QDir().mkpath(targetDir);
+            if (!copyDirectoryContents(stageDir, targetDir, &copyErr)) {
+                emit outputLine(tr("Error exporting Windows files: %1").arg(copyErr));
+                emit statusChanged(tr("Export Failed"));
+                finishSession(false, -1, copyErr);
+                return;
+            }
+            if (!isLooseDir) {
+                emit outputLine(tr("Created unpacked Windows executable package: %1")
+                                    .arg(QDir::toNativeSeparators(destPath)));
+            } else {
+                emit outputLine(tr("Exported build folder: %1").arg(QDir::toNativeSeparators(targetDir)));
+            }
         }
     }
     // --- 2. Ubuntu (Linux) target export (<gameName> ELF + assets/game.unx) ---

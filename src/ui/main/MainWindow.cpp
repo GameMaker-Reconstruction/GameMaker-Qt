@@ -1302,15 +1302,40 @@ void MainWindow::onCreateExecutable() {
         }
         if (!activeCfg && !m_project.gmsConfigs.isEmpty()) activeCfg = &m_project.gmsConfigs.first();
         if (activeCfg) {
-            versionStr = activeCfg->optionValue(QStringLiteral("option_windows_version"), QStringLiteral("1.0.0.0"));
-            if (m_settings.autoIncrementBuildNumber) {
-                QStringList parts = versionStr.split(QLatin1Char('.'));
-                while (parts.size() < 4) parts.append(QStringLiteral("0"));
-                parts[3] = QString::number(parts[3].toInt() + 1);
-                versionStr = parts.join(QLatin1Char('.'));
-                activeCfg->setOptionValue(QStringLiteral("option_windows_version"), versionStr);
-                m_project.dirtyState.dirtyConfigs.insert(activeCfg->name);
-                markProjectDirty();
+            auto hasWinOpt = [&](const QString& key) {
+                for (const auto& kv : activeCfg->options) {
+                    if (kv.first == key) return true;
+                }
+                return false;
+            };
+            const bool hasSplitWinVer =
+                hasWinOpt(QStringLiteral("option_windows_major_version")) ||
+                hasWinOpt(QStringLiteral("option_windows_mainor_version")) ||
+                hasWinOpt(QStringLiteral("option_windows_release_version")) ||
+                hasWinOpt(QStringLiteral("option_windows_build_version"));
+            if (hasSplitWinVer) {
+                const int maj = activeCfg->optionValue(QStringLiteral("option_windows_major_version"), QStringLiteral("1")).toInt();
+                const int min = activeCfg->optionValue(QStringLiteral("option_windows_mainor_version"), QStringLiteral("0")).toInt();
+                const int rel = activeCfg->optionValue(QStringLiteral("option_windows_release_version"), QStringLiteral("0")).toInt();
+                int bld = activeCfg->optionValue(QStringLiteral("option_windows_build_version"), QStringLiteral("0")).toInt();
+                if (m_settings.autoIncrementBuildNumber) {
+                    ++bld;
+                    activeCfg->setOptionValue(QStringLiteral("option_windows_build_version"), QString::number(bld));
+                    m_project.dirtyState.dirtyConfigs.insert(activeCfg->name);
+                    markProjectDirty();
+                }
+                versionStr = QStringLiteral("%1.%2.%3.%4").arg(maj).arg(min).arg(rel).arg(bld);
+            } else {
+                versionStr = activeCfg->optionValue(QStringLiteral("option_windows_version"), QStringLiteral("1.0.0.0"));
+                if (m_settings.autoIncrementBuildNumber) {
+                    QStringList parts = versionStr.split(QLatin1Char('.'));
+                    while (parts.size() < 4) parts.append(QStringLiteral("0"));
+                    parts[3] = QString::number(parts[3].toInt() + 1);
+                    versionStr = parts.join(QLatin1Char('.'));
+                    activeCfg->setOptionValue(QStringLiteral("option_windows_version"), versionStr);
+                    m_project.dirtyState.dirtyConfigs.insert(activeCfg->name);
+                    markProjectDirty();
+                }
             }
         }
     } else {
@@ -1346,7 +1371,60 @@ void MainWindow::onCreateExecutable() {
                                  : QFileInfo(m_project.filePath).absolutePath();
 
     QString outPath;
-    if (isWindowsTarget) {
+    WindowsPackageFormat winPkgFmt = WindowsPackageFormat::SingleExecutable;
+    if (isWindowsTarget && m_project.dialect == ProjectDialect::GMS14) {
+        const QString fZip = tr("Compressed Applications zip (*.zip)");
+        const QString fLoose = tr("Unpacked Windows Executable (*.exe)");
+#ifdef Q_OS_WIN
+        const QString fSingle = tr("Single runtime executable (*.exe)");
+        QString selectedFilter = fSingle;
+        outPath = QFileDialog::getSaveFileName(
+            this,
+            tr("Create Application"),
+            QDir(startDir).filePath(baseFile + QStringLiteral(".exe")),
+            fSingle + QStringLiteral(";;") + fZip + QStringLiteral(";;") + fLoose,
+            &selectedFilter);
+        if (!outPath.isEmpty()) {
+            if (selectedFilter == fZip || outPath.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)) {
+                winPkgFmt = WindowsPackageFormat::CompressedZip;
+                if (!outPath.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)) {
+                    outPath += QStringLiteral(".zip");
+                }
+            } else if (selectedFilter == fLoose) {
+                winPkgFmt = WindowsPackageFormat::LooseExecutable;
+                if (!outPath.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+                    outPath += QStringLiteral(".exe");
+                }
+            } else {
+                winPkgFmt = WindowsPackageFormat::SingleExecutable;
+                if (!outPath.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+                    outPath += QStringLiteral(".exe");
+                }
+            }
+        }
+#else
+        QString selectedFilter = fZip;
+        outPath = QFileDialog::getSaveFileName(
+            this,
+            tr("Create Application"),
+            QDir(startDir).filePath(baseFile + QStringLiteral(".zip")),
+            fZip + QStringLiteral(";;") + fLoose,
+            &selectedFilter);
+        if (!outPath.isEmpty()) {
+            if (selectedFilter == fLoose || outPath.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+                winPkgFmt = WindowsPackageFormat::LooseExecutable;
+                if (!outPath.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+                    outPath += QStringLiteral(".exe");
+                }
+            } else {
+                winPkgFmt = WindowsPackageFormat::CompressedZip;
+                if (!outPath.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)) {
+                    outPath += QStringLiteral(".zip");
+                }
+            }
+        }
+#endif
+    } else if (isWindowsTarget) {
         outPath = QFileDialog::getSaveFileName(
             this,
             tr("Create Application"),
@@ -1374,6 +1452,7 @@ void MainWindow::onCreateExecutable() {
     BuildRequest req;
     req.dialect = m_project.dialect;
     req.mode = BuildMode::CreateExecutable;
+    req.windowsPackageFormat = winPkgFmt;
     req.projectPath = m_project.filePath;
     req.projectName = m_project.projectName;
     req.targetName = targetName;

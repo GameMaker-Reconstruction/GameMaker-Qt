@@ -180,65 +180,6 @@ int mapSpriteCollisionType(int colKind) noexcept {
     return 1;
 }
 
-// Fast pre-scan for `globalvar` and `enum` declarations so they resolve regardless of script/event order
-void prescanGlobalDecls(std::string_view src, CompileSymbolTable& symbols) {
-    if (src.find("globalvar") == std::string_view::npos && src.find("enum") == std::string_view::npos) {
-        return;
-    }
-    QVector<CompileDiagnostic> dummyDiags;
-    const auto toks = GmlLexer::tokenize(src, QString(), dummyDiags);
-    for (size_t i = 0; i + 1 < toks.size(); ++i) {
-        if (toks[i].kind == TokenKind::KwGlobalVar) {
-            size_t j = i + 1;
-            while (j < toks.size() && toks[j].kind == TokenKind::Identifier) {
-                symbols.globalVars.insert(std::string(toks[j].lexeme));
-                ++j;
-                if (j < toks.size() && toks[j].kind == TokenKind::Comma) {
-                    ++j;
-                } else {
-                    break;
-                }
-            }
-            i = j;
-        } else if (toks[i].kind == TokenKind::KwEnum &&
-                   i + 2 < toks.size() &&
-                   toks[i + 1].kind == TokenKind::Identifier &&
-                   toks[i + 2].kind == TokenKind::LBrace) {
-            const std::string enumName(toks[i + 1].lexeme);
-            auto& members = symbols.enums[enumName];
-            int64_t nextVal = 0;
-            size_t j = i + 3;
-            while (j < toks.size() && toks[j].kind != TokenKind::RBrace && toks[j].kind != TokenKind::Eof) {
-                if (toks[j].kind == TokenKind::Identifier) {
-                    const std::string mname(toks[j].lexeme);
-                    ++j;
-                    if (j + 1 < toks.size() && toks[j].kind == TokenKind::Assign) {
-                        ++j;
-                        bool neg = false;
-                        if (j < toks.size() && toks[j].kind == TokenKind::Minus) {
-                            neg = true;
-                            ++j;
-                        }
-                        if (j < toks.size() && toks[j].kind == TokenKind::Number) {
-                            const int64_t v = toks[j].isInt64 ? toks[j].int64Value
-                                                              : static_cast<int64_t>(toks[j].numberValue);
-                            nextVal = neg ? -v : v;
-                            ++j;
-                        }
-                    }
-                    members[mname] = nextVal++;
-                }
-                if (j < toks.size() && toks[j].kind == TokenKind::Comma) {
-                    ++j;
-                } else {
-                    break;
-                }
-            }
-            i = j;
-        }
-    }
-}
-
 struct CompiledScriptEntry {
     QString name;
     int32_t codeIdx = -1;
@@ -986,35 +927,24 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         }
     }
 
-    // Pre-scan all sources for globalvar & enum declarations
-    for (const auto& sc : expandedScripts) {
-        const QByteArray u = sc.code.toUtf8();
-        prescanGlobalDecls(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
-    }
-    for (const auto& es : extGmlScripts) {
-        const QByteArray u = es.code.toUtf8();
-        prescanGlobalDecls(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
-    }
-    for (const auto& pe : pendingObjEvents) {
-        const QByteArray u = pe.code.toUtf8();
-        prescanGlobalDecls(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
-    }
-    for (const auto& pm : pendingTlMoments) {
-        const QByteArray u = pm.code.toUtf8();
-        prescanGlobalDecls(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
-    }
+    // Pre-scan all sources for globalvar & enum declarations (multi-pass resolution)
+    GmlGlobalPrescanner prescanner;
+    auto prescanStr = [&](const QString& code) {
+        if (code.isEmpty()) return;
+        const QByteArray u = code.toUtf8();
+        prescanner.scanSource(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
+    };
+    for (const auto& sc : expandedScripts) prescanStr(sc.code);
+    for (const auto& es : extGmlScripts) prescanStr(es.code);
+    for (const auto& pe : pendingObjEvents) prescanStr(pe.code);
+    for (const auto& pm : pendingTlMoments) prescanStr(pm.code);
     for (const RoomResource* rm : rooms) {
-        if (!rm->creationCode.isEmpty()) {
-            const QByteArray u = rm->creationCode.toUtf8();
-            prescanGlobalDecls(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
-        }
+        prescanStr(rm->creationCode);
         for (const auto& inst : rm->instances) {
-            if (!inst.creationCode.isEmpty()) {
-                const QByteArray u = inst.creationCode.toUtf8();
-                prescanGlobalDecls(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
-            }
+            prescanStr(inst.creationCode);
         }
     }
+    prescanner.resolveEnums(symbols);
 
     // Stage all code compilation jobs deterministically, then compile in parallel for large projects
     struct CodeJob {

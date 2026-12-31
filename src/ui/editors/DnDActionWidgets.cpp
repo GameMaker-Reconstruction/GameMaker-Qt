@@ -585,7 +585,6 @@ QString formatActionDescription(const ActionData& action, ProjectDialect dialect
     // otherwise standard "Execute a piece of code" (exact GMS 1.4 behavior:
     // only triple-slash /// at the start of line 1 overrides the action caption).
     if (action.libId == 1 && action.id == 603) {
-        QString label = QStringLiteral("Execute a piece of code");
         if (!action.arguments.isEmpty()) {
             QString firstLine = action.arguments.first().value.section(QLatin1Char('\n'), 0, 0);
             if (firstLine.endsWith(QLatin1Char('\r'))) {
@@ -593,9 +592,12 @@ QString formatActionDescription(const ActionData& action, ProjectDialect dialect
             }
             if (firstLine.startsWith(QStringLiteral("///"))) {
                 const QString c = firstLine.mid(3).trimmed();
-                if (!c.isEmpty()) label = c;
+                if (!c.isEmpty()) {
+                    return c;
+                }
             }
         }
+        const QString label = QStringLiteral("Execute a piece of code");
         if (action.useApplyTo && !action.whoName.isEmpty() && action.whoName != QStringLiteral("self")) {
             return QStringLiteral("for %1: %2").arg(action.whoName, label);
         }

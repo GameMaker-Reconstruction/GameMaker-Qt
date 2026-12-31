@@ -282,6 +282,12 @@ QStringList GmlDictionary::completionWords(ProjectDialect dialect, const Project
         for (const auto& m : project->macros) {
             if (!m.name.isEmpty()) all.insert(m.name);
         }
+        if (dialect == ProjectDialect::GMS14) {
+            const auto enums = collectProjectEnums(project);
+            for (auto it = enums.constBegin(); it != enums.constEnd(); ++it) {
+                if (!it.key().isEmpty()) all.insert(it.key());
+            }
+        }
         for (const auto& ext : project->gmsExtensions) {
             for (const auto& ef : ext.files) {
                 for (const auto& fn : ef.functions) {
@@ -401,6 +407,12 @@ QVector<GmlCompletionItem> GmlDictionary::completionItems(ProjectDialect dialect
         for (const auto& m : project->macros) {
             put(m.name, QStringLiteral("macro"), QString(), CompletionKind::Macro);
         }
+        if (dialect == ProjectDialect::GMS14) {
+            const auto enums = collectProjectEnums(project);
+            for (auto it = enums.constBegin(); it != enums.constEnd(); ++it) {
+                put(it.key(), QStringLiteral("enum"), QString(), CompletionKind::Enum);
+            }
+        }
         auto addRes = [&](const QStringList& names, const QString& label) {
             for (const QString& n : names) {
                 put(n, label, QString(), CompletionKind::Resource);
@@ -444,6 +456,155 @@ QVector<GmlCompletionItem> GmlDictionary::shaderCompletionItems(const QString& s
     std::sort(out.begin(), out.end(), [](const GmlCompletionItem& a, const GmlCompletionItem& b) {
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
     });
+    return out;
+}
+
+void GmlDictionary::extractEnumsFromCode(const QString& code, QHash<QString, QStringList>& outEnums) {
+    if (!code.contains(QStringLiteral("enum"))) {
+        return;
+    }
+    const int n = code.size();
+    auto isStart = [](QChar c) { return c.isLetter() || c == QLatin1Char('_'); };
+    auto isPart = [](QChar c) { return c.isLetterOrNumber() || c == QLatin1Char('_'); };
+
+    auto skipWsAndComments = [&](int& idx) {
+        while (idx < n) {
+            const QChar c = code[idx];
+            if (c.isSpace()) {
+                ++idx;
+            } else if (c == QLatin1Char('/') && idx + 1 < n && code[idx + 1] == QLatin1Char('/')) {
+                idx += 2;
+                while (idx < n && code[idx] != QLatin1Char('\n')) ++idx;
+            } else if (c == QLatin1Char('/') && idx + 1 < n && code[idx + 1] == QLatin1Char('*')) {
+                idx += 2;
+                while (idx + 1 < n && !(code[idx] == QLatin1Char('*') && code[idx + 1] == QLatin1Char('/'))) ++idx;
+                if (idx + 1 < n) idx += 2;
+                else idx = n;
+            } else {
+                break;
+            }
+        }
+    };
+
+    auto skipString = [&](int& idx) {
+        const QChar q = code[idx++];
+        while (idx < n && code[idx] != q) {
+            if (code[idx] == QLatin1Char('\n')) break;
+            ++idx;
+        }
+        if (idx < n && code[idx] == q) ++idx;
+    };
+
+    int i = 0;
+    while (i < n) {
+        skipWsAndComments(i);
+        if (i >= n) break;
+        const QChar c = code[i];
+        if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+            skipString(i);
+            continue;
+        }
+        if (isStart(c)) {
+            const int start = i;
+            ++i;
+            while (i < n && isPart(code[i])) ++i;
+            if (i - start == 4 && code.mid(start, 4) == QStringLiteral("enum")) {
+                skipWsAndComments(i);
+                if (i >= n || !isStart(code[i])) continue;
+                const int nameStart = i;
+                ++i;
+                while (i < n && isPart(code[i])) ++i;
+                const QString enumName = code.mid(nameStart, i - nameStart);
+                skipWsAndComments(i);
+                if (i >= n || code[i] != QLatin1Char('{')) continue;
+                ++i; // consume '{'
+
+                QStringList& members = outEnums[enumName];
+                while (i < n) {
+                    skipWsAndComments(i);
+                    if (i >= n || code[i] == QLatin1Char('}')) {
+                        if (i < n) ++i;
+                        break;
+                    }
+                    if (!isStart(code[i])) {
+                        ++i;
+                        continue;
+                    }
+                    const int mStart = i;
+                    ++i;
+                    while (i < n && isPart(code[i])) ++i;
+                    const QString memberName = code.mid(mStart, i - mStart);
+                    if (!members.contains(memberName)) {
+                        members.append(memberName);
+                    }
+                    // Skip optional initializer `= <expr>` up to ',' or '}' at depth 0
+                    int pDepth = 0;
+                    int bDepth = 0;
+                    while (i < n) {
+                        skipWsAndComments(i);
+                        if (i >= n) break;
+                        const QChar ch = code[i];
+                        if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
+                            skipString(i);
+                            continue;
+                        }
+                        if (ch == QLatin1Char('(')) { ++pDepth; ++i; continue; }
+                        if (ch == QLatin1Char(')')) { if (pDepth > 0) --pDepth; ++i; continue; }
+                        if (ch == QLatin1Char('[')) { ++bDepth; ++i; continue; }
+                        if (ch == QLatin1Char(']')) { if (bDepth > 0) --bDepth; ++i; continue; }
+                        if (pDepth == 0 && bDepth == 0) {
+                            if (ch == QLatin1Char(',')) { ++i; break; }
+                            if (ch == QLatin1Char('}')) { break; }
+                        }
+                        ++i;
+                    }
+                }
+            }
+            continue;
+        }
+        ++i;
+    }
+}
+
+QHash<QString, QStringList> GmlDictionary::collectProjectEnums(const Project* project) {
+    QHash<QString, QStringList> out;
+    if (!project) return out;
+
+    for (int i = 0; i < project->scripts.slotCount(); ++i) {
+        if (const auto* sc = project->scripts.atSlot(i)) {
+            extractEnumsFromCode(sc->code, out);
+        }
+    }
+    for (int i = 0; i < project->objects.slotCount(); ++i) {
+        if (const auto* obj = project->objects.atSlot(i)) {
+            for (const auto& ev : obj->events) {
+                for (const auto& act : ev.actions) {
+                    if ((act.kind == 7 || (act.libId == 1 && act.id == 603)) && !act.arguments.isEmpty()) {
+                        extractEnumsFromCode(act.arguments.first().value, out);
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; i < project->timelines.slotCount(); ++i) {
+        if (const auto* tl = project->timelines.atSlot(i)) {
+            for (const auto& mom : tl->moments) {
+                for (const auto& act : mom.actions) {
+                    if ((act.kind == 7 || (act.libId == 1 && act.id == 603)) && !act.arguments.isEmpty()) {
+                        extractEnumsFromCode(act.arguments.first().value, out);
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; i < project->rooms.slotCount(); ++i) {
+        if (const auto* rm = project->rooms.atSlot(i)) {
+            extractEnumsFromCode(rm->creationCode, out);
+            for (const auto& inst : rm->instances) {
+                extractEnumsFromCode(inst.creationCode, out);
+            }
+        }
+    }
     return out;
 }
 

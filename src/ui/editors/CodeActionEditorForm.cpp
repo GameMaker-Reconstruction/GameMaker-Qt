@@ -169,7 +169,10 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
     m_editor = new CodeEditorWidget(body);
     m_editor->setResourceName(title);
     m_editor->configure(settings, project ? project->dialect : ProjectDialect::GMS14, CodeLanguage::Gml, project);
-    m_editor->setPlainText(initialCode);
+    bool hadTrailingNl = false;
+    const QString displayCode = stripSingleTrailingNewline(initialCode, &hadTrailingNl);
+    m_preserveTrailingNewline = hadTrailingNl || initialCode.isEmpty();
+    m_editor->setPlainText(displayCode);
     bodyLay->addWidget(m_editor, 1);
 
     m_searchPanel = new CodeSearchPanel(false, QString(), body);
@@ -261,7 +264,7 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
 }
 
 QString CodeActionEditorForm::resultCode() const {
-    return m_editor->toPlainText();
+    return restoreSingleTrailingNewline(m_editor->toPlainText(), m_preserveTrailingNewline);
 }
 
 QString CodeActionEditorForm::resultWhoName() const {
@@ -448,7 +451,10 @@ void CodeActionEditorForm::onLoadFromFile() {
     if (path.isEmpty()) return;
     QFile f(path);
     if (f.open(QIODevice::ReadOnly)) {
-        m_editor->setPlainText(QString::fromUtf8(f.readAll()));
+        const QString raw = QString::fromUtf8(f.readAll());
+        bool hadTrailingNl = false;
+        m_editor->setPlainText(stripSingleTrailingNewline(raw, &hadTrailingNl));
+        m_preserveTrailingNewline = hadTrailingNl || raw.isEmpty();
         setDirty(true);
     }
 }
@@ -459,7 +465,7 @@ void CodeActionEditorForm::onSaveToFile() {
     if (path.isEmpty()) return;
     QFile f(path);
     if (f.open(QIODevice::WriteOnly)) {
-        f.write(m_editor->toPlainText().toUtf8());
+        f.write(resultCode().toUtf8());
     }
 }
 
@@ -474,7 +480,9 @@ void CodeActionEditorForm::onToggleSyntaxCheck(bool enabled) {
 
 void CodeActionEditorForm::onProjectResourceUpdated(ResourceCategory cat, const QString&) {
     if (m_editor &&
-        (cat == ResourceCategory::Extensions || cat == ResourceCategory::Macros || cat == ResourceCategory::Scripts)) {
+        (cat == ResourceCategory::Extensions || cat == ResourceCategory::Macros ||
+         cat == ResourceCategory::Scripts || cat == ResourceCategory::Objects ||
+         cat == ResourceCategory::Timelines || cat == ResourceCategory::Rooms)) {
         m_editor->refreshProjectSymbols();
     }
 }

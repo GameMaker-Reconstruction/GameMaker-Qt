@@ -1374,7 +1374,7 @@ CodeEditorWidget* GmsDebuggerWindow::openScriptTab(int scriptIndex, bool focusTa
     ed->setAutoCompletionEnabled(false);
     ed->setReadOnly(true);
     ed->setExternalBreakpointHandler(true);
-    ed->setPlainText(sc.sourceText);
+    ed->setPlainText(stripSingleTrailingNewline(sc.sourceText));
     ed->setBreakpoints(m_breakpointsByScriptName.value(sc.name));
     ed->setProperty("scriptIndex", scriptIndex);
 

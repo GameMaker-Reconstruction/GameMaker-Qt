@@ -88,6 +88,7 @@ private:
     const Project* m_project = nullptr;
     AppSettings m_settings;
     bool m_showAppliesTo = true;
+    bool m_preserveTrailingNewline = true;
     CommitCallback m_onCommit;
     LiveOverlayCallback m_onLiveOverlay;
     ResourceCategory m_ownerCategory = ResourceCategory::Objects;

@@ -273,7 +273,15 @@ QRectF instanceWorldRect(const Project* project, const RoomInstance& inst) {
     return poly.boundingRect();
 }
 
+bool pointInHalfOpenRect(const QRectF& r, const QPointF& pt) {
+    return pt.x() >= r.left() && pt.x() < r.right() &&
+           pt.y() >= r.top() && pt.y() < r.bottom();
+}
+
 bool hitTestInstance(const Project* project, const RoomInstance& inst, const QPointF& roomPt) {
+    if (qFuzzyIsNull(inst.rotation)) {
+        return pointInHalfOpenRect(instanceWorldRect(project, inst), roomPt);
+    }
     int w = 16;
     int h = 16;
     int ox = 0;
@@ -294,10 +302,11 @@ bool hitTestInstance(const Project* project, const RoomInstance& inst, const QPo
     bool invOk = false;
     const QTransform inv = xf.inverted(&invOk);
     if (!invOk) {
-        return QRectF(inst.x - 8, inst.y - 8, 16, 16).contains(roomPt);
+        return pointInHalfOpenRect(QRectF(inst.x - 8, inst.y - 8, 16, 16), roomPt);
     }
     const QPointF local = inv.map(roomPt);
-    return QRectF(0, 0, w, h).contains(local);
+    return local.x() >= 0.0 && local.x() < double(w) &&
+           local.y() >= 0.0 && local.y() < double(h);
 }
 
 QRectF tileWorldRect(const RoomTile& tile) {
@@ -306,6 +315,20 @@ QRectF tileWorldRect(const RoomTile& tile) {
     const double x1 = qMin(double(tile.x), tile.x + w);
     const double y1 = qMin(double(tile.y), tile.y + h);
     return QRectF(x1, y1, qAbs(w), qAbs(h));
+}
+
+bool instanceUnderliesPoint(const Project* project, const RoomInstance& inst, const QPoint& pt) {
+    if (inst.x == pt.x() && inst.y == pt.y()) {
+        return true;
+    }
+    return hitTestInstance(project, inst, QPointF(pt));
+}
+
+bool tileUnderliesPoint(const RoomTile& tile, const QPoint& pt) {
+    if (tile.x == pt.x() && tile.y == pt.y()) {
+        return true;
+    }
+    return pointInHalfOpenRect(tileWorldRect(tile), QPointF(pt));
 }
 
 } // namespace
@@ -1396,7 +1419,7 @@ protected:
         for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
             const auto& t = m_owner->m_room.tiles[i];
             if (t.depth != m_owner->m_activeTileDepth) continue;
-            if (tileWorldRect(t).contains(rp)) {
+            if (pointInHalfOpenRect(tileWorldRect(t), rp)) {
                 return i;
             }
         }
@@ -1688,23 +1711,64 @@ protected:
         }
     }
 
-    void placeInstanceAt(const QPoint& pos, bool preventDuplicateAtSamePos) {
-        if (m_owner->m_activeObjName.isEmpty()) return;
-        if (preventDuplicateAtSamePos) {
-            for (const auto& inst : m_owner->m_room.instances) {
-                if (inst.objName == m_owner->m_activeObjName && inst.x == pos.x() && inst.y == pos.y()) {
-                    return;
+    QPoint snapDragPoint(const QPointF& rp, bool ignoreSnap) const {
+        if (ignoreSnap) {
+            return QPoint(qRound(rp.x()), qRound(rp.y()));
+        }
+        if (m_owner->m_room.isometric) {
+            return snapRoomPoint(rp, false);
+        }
+        const int hs = qMax(1, m_owner->m_room.hSnap);
+        const int vs = qMax(1, m_owner->m_room.vSnap);
+        return QPoint(qRound(rp.x() / double(hs)) * hs, qRound(rp.y() / double(vs)) * vs);
+    }
+
+    bool deleteUnderlyingInstancesAt(const QVector<QPoint>& points, const QSet<quint32>& excludeIds) {
+        if (!m_owner->m_deleteUnderlyingObjCheck->isChecked() || points.isEmpty()) {
+            return false;
+        }
+        bool removedAny = false;
+        for (int i = m_owner->m_room.instances.size() - 1; i >= 0; --i) {
+            const auto& inst = m_owner->m_room.instances[i];
+            if (inst.locked || excludeIds.contains(inst.id)) continue;
+            bool under = false;
+            for (const QPoint& pt : points) {
+                if (instanceUnderliesPoint(m_owner->m_project, inst, pt)) {
+                    under = true;
+                    break;
                 }
+            }
+            if (under) {
+                m_owner->m_room.instances.removeAt(i);
+                removedAny = true;
             }
         }
-        if (m_owner->m_deleteUnderlyingObjCheck->isChecked()) {
-            for (int i = m_owner->m_room.instances.size() - 1; i >= 0; --i) {
-                if (!m_owner->m_room.instances[i].locked &&
-                    m_owner->m_room.instances[i].x == pos.x() &&
-                    m_owner->m_room.instances[i].y == pos.y()) {
-                    m_owner->m_room.instances.removeAt(i);
-                }
+        return removedAny;
+    }
+
+    bool deleteUnderlyingTilesAt(const QPoint& pt, quint32 excludeId) {
+        if (!m_owner->m_deleteUnderlyingTileCheck->isChecked()) {
+            return false;
+        }
+        bool removedAny = false;
+        for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
+            const auto& t = m_owner->m_room.tiles[i];
+            if (t.locked || t.id == excludeId || t.depth != m_owner->m_activeTileDepth) continue;
+            if (tileUnderliesPoint(t, pt)) {
+                m_owner->m_room.tiles.removeAt(i);
+                removedAny = true;
             }
+        }
+        return removedAny;
+    }
+
+    void placeInstanceAt(const QPoint& pos, bool deleteUnderlyingNow, bool skipIfSameAsLastPainted) {
+        if (m_owner->m_activeObjName.isEmpty()) return;
+        if (skipIfSameAsLastPainted && m_hasLastPaintedPos && pos == m_lastPaintedPos) {
+            return;
+        }
+        if (deleteUnderlyingNow) {
+            deleteUnderlyingInstancesAt({pos}, {});
         }
         RoomInstance inst;
         inst.objName = m_owner->m_activeObjName;
@@ -1716,29 +1780,20 @@ protected:
         m_owner->m_selectedInstances.clear();
         m_owner->m_primaryInstance = m_owner->m_room.instances.size() - 1;
         m_owner->m_selectedInstances.insert(m_owner->m_primaryInstance);
+        m_hasLastPaintedPos = true;
+        m_lastPaintedPos = pos;
         m_owner->setDirty(true);
         m_owner->refreshObjectTabInspector();
         m_owner->refreshCanvasAndMinimap();
     }
 
-    void placeTileAt(const QPoint& pos, bool preventDuplicateAtSamePos) {
+    void placeTileAt(const QPoint& pos, bool deleteUnderlyingNow, bool skipIfSameAsLastPainted) {
         if (m_owner->m_activeTileset.isEmpty() || !m_owner->m_selectedTileRect.isValid()) return;
-        if (preventDuplicateAtSamePos) {
-            for (const auto& t : m_owner->m_room.tiles) {
-                if (t.depth == m_owner->m_activeTileDepth && t.x == pos.x() && t.y == pos.y() &&
-                    t.bgName == m_owner->m_activeTileset &&
-                    t.xo == m_owner->m_selectedTileRect.x() && t.yo == m_owner->m_selectedTileRect.y()) {
-                    return;
-                }
-            }
+        if (skipIfSameAsLastPainted && m_hasLastPaintedPos && pos == m_lastPaintedPos) {
+            return;
         }
-        if (m_owner->m_deleteUnderlyingTileCheck->isChecked()) {
-            for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
-                const auto& t = m_owner->m_room.tiles[i];
-                if (!t.locked && t.depth == m_owner->m_activeTileDepth && t.x == pos.x() && t.y == pos.y()) {
-                    m_owner->m_room.tiles.removeAt(i);
-                }
-            }
+        if (deleteUnderlyingNow) {
+            deleteUnderlyingTilesAt(pos, 0);
         }
         RoomTile tile;
         tile.bgName = m_owner->m_activeTileset;
@@ -1753,6 +1808,10 @@ protected:
         tile.name = m_owner->generateTileName();
         m_owner->m_room.tiles.append(tile);
         m_owner->m_selectedTile = m_owner->m_room.tiles.size() - 1;
+        m_owner->m_tileXEdit->setText(QString::number(tile.x));
+        m_owner->m_tileYEdit->setText(QString::number(tile.y));
+        m_hasLastPaintedPos = true;
+        m_lastPaintedPos = pos;
         m_owner->setDirty(true);
         m_owner->refreshCanvasAndMinimap();
     }
@@ -1783,7 +1842,7 @@ protected:
                             for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
                                 const auto& t = m_owner->m_room.tiles[i];
                                 if (!t.locked && t.depth == m_owner->m_activeTileDepth &&
-                                    tileWorldRect(t).contains(rp)) {
+                                    pointInHalfOpenRect(tileWorldRect(t), rp)) {
                                     m_owner->m_room.tiles.removeAt(i);
                                 }
                             }
@@ -1851,6 +1910,8 @@ protected:
                 if (hit >= 0 && !m_owner->m_room.tiles[hit].locked) {
                     m_owner->pushUndoSnapshot();
                     m_draggingTile = true;
+                    m_placedNewOnPress = false;
+                    m_dragMoved = false;
                     m_dragStartRoom = rp;
                     m_tileOrigPos = QPoint(m_owner->m_room.tiles[hit].x, m_owner->m_room.tiles[hit].y);
                 }
@@ -1861,8 +1922,17 @@ protected:
                 update();
             } else if (!m_owner->m_activeTileset.isEmpty()) {
                 m_owner->pushUndoSnapshot();
-                placeTileAt(snapRoomPoint(rp, alt), false);
+                const QPoint pos = snapRoomPoint(rp, alt);
+                placeTileAt(pos, /*deleteUnderlyingNow=*/shift, /*skipIfSameAsLastPainted=*/false);
                 m_paintingTiles = shift;
+                if (!shift && m_owner->m_selectedTile >= 0 &&
+                    m_owner->m_selectedTile < m_owner->m_room.tiles.size()) {
+                    m_draggingTile = true;
+                    m_placedNewOnPress = true;
+                    m_dragMoved = false;
+                    m_dragStartRoom = rp;
+                    m_tileOrigPos = pos;
+                }
             }
             return;
         }
@@ -1913,6 +1983,8 @@ protected:
                 if (!m_owner->m_room.instances[hit].locked) {
                     m_owner->pushUndoSnapshot();
                     m_draggingInstances = true;
+                    m_placedNewOnPress = false;
+                    m_dragMoved = false;
                     m_dragStartRoom = rp;
                     m_dragOrigPositions.clear();
                     for (int idx : m_owner->m_selectedInstances) {
@@ -1932,10 +2004,23 @@ protected:
         }
 
         // Add new instance (either empty spot with active object, or Ctrl+LMB on top)
+        // Exact GMS 1.4: Shift+Ctrl paints continuously (deleting underlying immediately);
+        // single placement allows immediate drag before release and deletes underlying on release.
         if (!m_owner->m_activeObjName.isEmpty()) {
             m_owner->pushUndoSnapshot();
-            placeInstanceAt(snapRoomPoint(rp, alt), false);
-            m_paintingObjects = (ctrl && shift);
+            const QPoint pos = snapRoomPoint(rp, alt);
+            const bool multiPaint = (ctrl && shift);
+            placeInstanceAt(pos, /*deleteUnderlyingNow=*/multiPaint, /*skipIfSameAsLastPainted=*/false);
+            m_paintingObjects = multiPaint;
+            if (!multiPaint && m_owner->m_primaryInstance >= 0 &&
+                m_owner->m_primaryInstance < m_owner->m_room.instances.size()) {
+                m_draggingInstances = true;
+                m_placedNewOnPress = true;
+                m_dragMoved = false;
+                m_dragStartRoom = rp;
+                m_dragOrigPositions.clear();
+                m_dragOrigPositions.insert(m_owner->m_primaryInstance, pos);
+            }
         }
     }
 
@@ -2048,38 +2133,53 @@ protected:
             update();
         } else if (m_draggingInstances && !m_dragOrigPositions.isEmpty()) {
             const QPointF rawDelta = rp - m_dragStartRoom;
+            bool anyChanged = false;
             for (auto it = m_dragOrigPositions.constBegin(); it != m_dragOrigPositions.constEnd(); ++it) {
                 const int idx = it.key();
                 if (idx >= 0 && idx < m_owner->m_room.instances.size()) {
-                    const QPoint target = snapRoomPoint(QPointF(it.value()) + rawDelta, alt);
-                    m_owner->m_room.instances[idx].x = target.x();
-                    m_owner->m_room.instances[idx].y = target.y();
+                    const QPoint target = (m_placedNewOnPress && m_dragOrigPositions.size() == 1)
+                                              ? snapRoomPoint(rp, alt)
+                                              : snapDragPoint(QPointF(it.value()) + rawDelta, alt);
+                    auto& inst = m_owner->m_room.instances[idx];
+                    if (inst.x != target.x() || inst.y != target.y()) {
+                        inst.x = target.x();
+                        inst.y = target.y();
+                        anyChanged = true;
+                        m_dragMoved = true;
+                    }
                 }
             }
-            m_owner->setDirty(true);
-            m_owner->refreshObjectTabInspector();
-            m_owner->refreshCanvasAndMinimap();
+            if (anyChanged) {
+                m_owner->setDirty(true);
+                m_owner->refreshObjectTabInspector();
+                m_owner->refreshCanvasAndMinimap();
+            }
         } else if (m_draggingTile && m_owner->m_selectedTile >= 0 &&
                    m_owner->m_selectedTile < m_owner->m_room.tiles.size()) {
-            const QPoint target = snapRoomPoint(QPointF(m_tileOrigPos) + (rp - m_dragStartRoom), alt);
+            const QPoint target = m_placedNewOnPress
+                                      ? snapRoomPoint(rp, alt)
+                                      : snapDragPoint(QPointF(m_tileOrigPos) + (rp - m_dragStartRoom), alt);
             auto& t = m_owner->m_room.tiles[m_owner->m_selectedTile];
-            t.x = target.x();
-            t.y = target.y();
-            m_owner->m_tileXEdit->setText(QString::number(t.x));
-            m_owner->m_tileYEdit->setText(QString::number(t.y));
-            m_owner->setDirty(true);
-            m_owner->refreshCanvasAndMinimap();
+            if (t.x != target.x() || t.y != target.y()) {
+                t.x = target.x();
+                t.y = target.y();
+                m_dragMoved = true;
+                m_owner->m_tileXEdit->setText(QString::number(t.x));
+                m_owner->m_tileYEdit->setText(QString::number(t.y));
+                m_owner->setDirty(true);
+                m_owner->refreshCanvasAndMinimap();
+            }
         } else if (m_paintingObjects && (ev->buttons() & Qt::LeftButton)) {
-            placeInstanceAt(snapRoomPoint(rp, alt), true);
+            placeInstanceAt(snapRoomPoint(rp, alt), /*deleteUnderlyingNow=*/true, /*skipIfSameAsLastPainted=*/true);
         } else if (m_paintingTiles && (ev->buttons() & Qt::LeftButton)) {
-            placeTileAt(snapRoomPoint(rp, alt), true);
+            placeTileAt(snapRoomPoint(rp, alt), /*deleteUnderlyingNow=*/true, /*skipIfSameAsLastPainted=*/true);
         } else if (m_rightDeleting && (ev->buttons() & Qt::RightButton)) {
             if (onTilesTab) {
                 bool removedAny = false;
                 for (int i = m_owner->m_room.tiles.size() - 1; i >= 0; --i) {
                     const auto& t = m_owner->m_room.tiles[i];
                     if (!t.locked && t.depth == m_owner->m_activeTileDepth &&
-                        tileWorldRect(t).contains(rp)) {
+                        pointInHalfOpenRect(tileWorldRect(t), rp)) {
                         m_owner->m_room.tiles.removeAt(i);
                         removedAny = true;
                     }
@@ -2176,12 +2276,68 @@ protected:
             m_owner->refreshObjectTabInspector();
             update();
         }
+        // Exact GMS 1.4 ObjMouseUp / TileMouseUp: delete underlying unlocked instances/tiles at drop position
+        if (m_draggingInstances && (m_placedNewOnPress || m_dragMoved) &&
+            m_owner->m_deleteUnderlyingObjCheck->isChecked() && !m_dragOrigPositions.isEmpty()) {
+            QSet<quint32> draggedIds;
+            QVector<QPoint> dropPoints;
+            const quint32 primaryId = (m_owner->m_primaryInstance >= 0 &&
+                                       m_owner->m_primaryInstance < m_owner->m_room.instances.size())
+                                          ? m_owner->m_room.instances[m_owner->m_primaryInstance].id
+                                          : 0;
+            for (auto it = m_dragOrigPositions.constBegin(); it != m_dragOrigPositions.constEnd(); ++it) {
+                const int idx = it.key();
+                if (idx >= 0 && idx < m_owner->m_room.instances.size()) {
+                    const auto& inst = m_owner->m_room.instances[idx];
+                    draggedIds.insert(inst.id);
+                    dropPoints.append(QPoint(inst.x, inst.y));
+                }
+            }
+            if (deleteUnderlyingInstancesAt(dropPoints, draggedIds)) {
+                m_owner->m_selectedInstances.clear();
+                m_owner->m_primaryInstance = -1;
+                for (int i = 0; i < m_owner->m_room.instances.size(); ++i) {
+                    const quint32 id = m_owner->m_room.instances[i].id;
+                    if (draggedIds.contains(id)) {
+                        m_owner->m_selectedInstances.insert(i);
+                        if (id == primaryId || m_owner->m_primaryInstance < 0) {
+                            m_owner->m_primaryInstance = i;
+                        }
+                    }
+                }
+                m_owner->setDirty(true);
+                m_owner->refreshObjectTabInspector();
+                m_owner->refreshCanvasAndMinimap();
+            }
+        }
+        if (m_draggingTile && (m_placedNewOnPress || m_dragMoved) &&
+            m_owner->m_deleteUnderlyingTileCheck->isChecked() &&
+            m_owner->m_selectedTile >= 0 && m_owner->m_selectedTile < m_owner->m_room.tiles.size()) {
+            const auto& tile = m_owner->m_room.tiles[m_owner->m_selectedTile];
+            const quint32 draggedTileId = tile.id;
+            const QPoint dropPt(tile.x, tile.y);
+            if (deleteUnderlyingTilesAt(dropPt, draggedTileId)) {
+                m_owner->m_selectedTile = -1;
+                for (int i = 0; i < m_owner->m_room.tiles.size(); ++i) {
+                    if (m_owner->m_room.tiles[i].id == draggedTileId) {
+                        m_owner->m_selectedTile = i;
+                        break;
+                    }
+                }
+                m_owner->setDirty(true);
+                m_owner->refreshCanvasAndMinimap();
+            }
+        }
+
         m_scalingInstance = -1;
         m_scalingTile = false;
         m_draggingInstances = false;
         m_draggingTile = false;
+        m_placedNewOnPress = false;
+        m_dragMoved = false;
         m_paintingObjects = false;
         m_paintingTiles = false;
+        m_hasLastPaintedPos = false;
         m_rightDeleting = false;
         update();
     }
@@ -2269,11 +2425,15 @@ private:
     QPointF m_marqueeEnd;
     bool m_draggingInstances = false;
     bool m_draggingTile = false;
+    bool m_placedNewOnPress = false;
+    bool m_dragMoved = false;
     QPointF m_dragStartRoom;
     QHash<int, QPoint> m_dragOrigPositions;
     QPoint m_tileOrigPos;
     bool m_paintingObjects = false;
     bool m_paintingTiles = false;
+    bool m_hasLastPaintedPos = false;
+    QPoint m_lastPaintedPos;
     bool m_rightDeleting = false;
 
     // 4-corner live scaling state
@@ -3022,7 +3182,7 @@ void RoomEditorForm::buildTilesTab(QWidget* page) {
 
     m_deleteUnderlyingTileCheck = new QCheckBox(tr("Delete &underlying"), p9);
     m_deleteUnderlyingTileCheck->setGeometry(11, 33, 130, 17);
-    m_deleteUnderlyingTileCheck->setChecked(true);
+    m_deleteUnderlyingTileCheck->setChecked(m_room.makerSettings.deleteUnderlyingTiles);
 
     auto* l23 = new QLabel(tr("In tile selection:"), p9);
     l23->setGeometry(11, 55, 140, 13);
@@ -4356,14 +4516,34 @@ void RoomEditorForm::pasteClipboardInstances(const QPoint& nearRoomPos) {
     pushUndoSnapshot();
     const int baseX = m_clipboardInstances.first().x;
     const int baseY = m_clipboardInstances.first().y;
-    m_selectedInstances.clear();
+    QVector<RoomInstance> copies;
+    copies.reserve(m_clipboardInstances.size());
+    QVector<QPoint> dropPoints;
+    dropPoints.reserve(m_clipboardInstances.size());
     for (RoomInstance copy : m_clipboardInstances) {
         copy.x = nearRoomPos.x() + (copy.x - baseX);
         copy.y = nearRoomPos.y() + (copy.y - baseY);
         copy.id = allocateInstanceId();
         copy.name = generateInstanceName();
         copy.locked = false;
-        m_room.instances.append(copy);
+        dropPoints.append(QPoint(copy.x, copy.y));
+        copies.append(std::move(copy));
+    }
+    if (m_deleteUnderlyingObjCheck && m_deleteUnderlyingObjCheck->isChecked()) {
+        for (int i = m_room.instances.size() - 1; i >= 0; --i) {
+            const auto& existing = m_room.instances[i];
+            if (existing.locked) continue;
+            for (const QPoint& pt : dropPoints) {
+                if (instanceUnderliesPoint(m_project, existing, pt)) {
+                    m_room.instances.removeAt(i);
+                    break;
+                }
+            }
+        }
+    }
+    m_selectedInstances.clear();
+    for (RoomInstance& copy : copies) {
+        m_room.instances.append(std::move(copy));
         m_primaryInstance = m_room.instances.size() - 1;
         m_selectedInstances.insert(m_primaryInstance);
     }

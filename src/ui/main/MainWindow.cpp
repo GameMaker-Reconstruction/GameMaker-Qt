@@ -529,11 +529,7 @@ void MainWindow::buildMenus() {
     });
     editMenu->addSeparator();
     m_actEditFindResource = editMenu->addAction(tr("&Find Resource..."), QKeySequence(Qt::CTRL | Qt::Key_R),
-                                                this, [this]() {
-                                                    raise();
-                                                    activateWindow();
-                                                    if (m_resourceTree) m_resourceTree->focusSearchBox();
-                                                });
+                                                this, &MainWindow::onFindResource);
     editMenu->addAction(tr("&Expand Resource Tree"), m_resourceTree, &ResourceTreeWidget::expandAllNodes);
     editMenu->addAction(tr("C&ollapse Resource Tree"), m_resourceTree, &ResourceTreeWidget::collapseAllNodes);
     editMenu->addSeparator();
@@ -601,12 +597,12 @@ void MainWindow::buildMenus() {
 
     // --- Scripts menu ---
     QMenu* scriptsMenu = m_menuBar->addMenu(tr("&Scripts"));
-    scriptsMenu->addAction(tr("Show Built-in &Variables"));
-    scriptsMenu->addAction(tr("Show Built-in &Functions"));
-    scriptsMenu->addAction(tr("Show &Extension Functions"));
-    scriptsMenu->addAction(tr("Show &Constants"));
+    scriptsMenu->addAction(tr("Show Built-in &Variables"), this, &MainWindow::onShowBuiltInVariables);
+    scriptsMenu->addAction(tr("Show Built-in &Functions"), this, &MainWindow::onShowBuiltInFunctions);
+    scriptsMenu->addAction(tr("Show &Extension Functions"), this, &MainWindow::onShowExtensionFunctions);
+    scriptsMenu->addAction(tr("Show &Constants"), this, &MainWindow::onShowConstants);
     scriptsMenu->addSeparator();
-    scriptsMenu->addAction(tr("&Show Resource Names"));
+    scriptsMenu->addAction(tr("&Show Resource Names"), this, &MainWindow::onShowResourceNames);
     QAction* actSearchScripts = scriptsMenu->addAction(
         tr("S&earch in Scripts..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F),
         this, &MainWindow::onSearchInScripts);
@@ -620,7 +616,7 @@ void MainWindow::buildMenus() {
             m_debuggerWindow->clearAllBreakpoints();
         }
     });
-    scriptsMenu->addAction(tr("Clear All Bookmarks"));
+    scriptsMenu->addAction(tr("Clear All Bookmarks"), this, &MainWindow::onClearAllBookmarks);
 
     // --- Run menu ---
     QMenu* runMenu = m_menuBar->addMenu(tr("R&un"));
@@ -3447,6 +3443,235 @@ void MainWindow::onManageConfigurations() {
         m_configCombo->setCurrentIndex(idx >= 0 ? idx : 0);
         m_configCombo->blockSignals(false);
         markProjectDirty();
+    }
+}
+
+void MainWindow::onFindResource() {
+    QString query;
+    if (!FindResourceDialog::askResourceName(this, query) || query.isEmpty()) {
+        return;
+    }
+
+    auto tryMatch = [&](Qt::CaseSensitivity cs,
+                        ResourceCategory& outCat,
+                        QString& outName,
+                        QString& outSubScript) -> bool {
+        auto eq = [cs](const QString& a, const QString& b) {
+            return a.compare(b, cs) == 0;
+        };
+        auto checkTable = [&](ResourceCategory cat, const QStringList& names) -> bool {
+            for (const QString& n : names) {
+                if (eq(n, query)) {
+                    outCat = cat;
+                    outName = n;
+                    outSubScript.clear();
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (checkTable(ResourceCategory::Sprites, m_project.sprites.activeNames())) return true;
+        if (checkTable(ResourceCategory::Sounds, m_project.sounds.activeNames())) return true;
+        if (checkTable(ResourceCategory::Backgrounds, m_project.backgrounds.activeNames())) return true;
+        if (checkTable(ResourceCategory::Paths, m_project.paths.activeNames())) return true;
+
+        for (int i = 0; i < m_project.scripts.slotCount(); ++i) {
+            const auto* sc = m_project.scripts.atSlot(i);
+            if (!sc) continue;
+            if (eq(sc->name, query)) {
+                outCat = ResourceCategory::Scripts;
+                outName = sc->name;
+                outSubScript.clear();
+                return true;
+            }
+            if (m_project.dialect == ProjectDialect::GMS14 && sc->code.contains(QStringLiteral("#define"))) {
+                for (const auto& t : splitScriptDefineTabs(sc->name, sc->code)) {
+                    if (eq(t.name, query)) {
+                        outCat = ResourceCategory::Scripts;
+                        outName = sc->name;
+                        outSubScript = t.name;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (checkTable(ResourceCategory::Shaders, m_project.shaders.activeNames())) return true;
+        if (checkTable(ResourceCategory::Fonts, m_project.fonts.activeNames())) return true;
+        if (checkTable(ResourceCategory::Timelines, m_project.timelines.activeNames())) return true;
+        if (checkTable(ResourceCategory::Objects, m_project.objects.activeNames())) return true;
+        if (checkTable(ResourceCategory::Rooms, m_project.rooms.activeNames())) return true;
+        if (checkTable(ResourceCategory::Triggers, m_project.triggers.activeNames())) return true;
+
+        for (const auto& ext : m_project.gmsExtensions) {
+            if (eq(ext.name, query)) {
+                outCat = ResourceCategory::Extensions;
+                outName = ext.name;
+                outSubScript.clear();
+                return true;
+            }
+        }
+        for (const auto& inc : m_project.includedFiles) {
+            if (eq(inc.name, query)) {
+                outCat = ResourceCategory::IncludedFiles;
+                outName = inc.name;
+                outSubScript.clear();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    ResourceCategory foundCat = ResourceCategory::Sprites;
+    QString foundName;
+    QString foundSub;
+    if (!tryMatch(Qt::CaseSensitive, foundCat, foundName, foundSub) &&
+        !tryMatch(Qt::CaseInsensitive, foundCat, foundName, foundSub)) {
+        VclMessageBox::information(this, tr("Finding a Resource"),
+                                   tr("Cannot find resource %1").arg(query));
+        return;
+    }
+
+    if (m_resourceTree && foundCat != ResourceCategory::Triggers) {
+        m_resourceTree->selectResource(foundCat, foundName);
+    }
+    openResourceFromCode(foundCat, foundName, foundSub);
+}
+
+void MainWindow::onShowBuiltInVariables() {
+    auto provider = [this]() -> QVector<SymbolInfoRow> {
+        return buildBuiltInVariablesInfo(m_project.dialect);
+    };
+    const QString key = QStringLiteral("info:builtin_variables");
+    if (!m_workspace) return;
+    if (auto* existing = qobject_cast<SymbolInfoListWindow*>(m_workspace->findEditor(key))) {
+        existing->setRows(provider());
+        m_workspace->focusEditor(key);
+        return;
+    }
+    auto* win = new SymbolInfoListWindow(
+        key,
+        tr("All Built-In Variables"),
+        tr("Variables"),
+        QString(),
+        tr("<No built-in variables>"),
+        QStringLiteral("builtin_variables.rtf"),
+        provider(),
+        provider);
+    m_workspace->openEditor(win, SkinManager::instance().appIcon());
+}
+
+void MainWindow::onShowBuiltInFunctions() {
+    auto provider = [this]() -> QVector<SymbolInfoRow> {
+        return buildBuiltInFunctionsInfo(m_project.dialect);
+    };
+    const QString key = QStringLiteral("info:builtin_functions");
+    if (!m_workspace) return;
+    if (auto* existing = qobject_cast<SymbolInfoListWindow*>(m_workspace->findEditor(key))) {
+        existing->setRows(provider());
+        m_workspace->focusEditor(key);
+        return;
+    }
+    auto* win = new SymbolInfoListWindow(
+        key,
+        tr("All Built-In Functions"),
+        tr("Functions"),
+        QString(),
+        tr("<No built-in functions>"),
+        QStringLiteral("builtin_functions.rtf"),
+        provider(),
+        provider);
+    m_workspace->openEditor(win, SkinManager::instance().appIcon());
+}
+
+void MainWindow::onShowExtensionFunctions() {
+    auto provider = [this]() -> QVector<SymbolInfoRow> {
+        const auto snapshot = buildProjectSnapshotForCompile();
+        return buildExtensionSymbolsInfo(snapshot ? *snapshot : m_project);
+    };
+    const QString key = QStringLiteral("info:extension_functions");
+    if (!m_workspace) return;
+    if (auto* existing = qobject_cast<SymbolInfoListWindow*>(m_workspace->findEditor(key))) {
+        existing->setRows(provider());
+        m_workspace->focusEditor(key);
+        return;
+    }
+    auto* win = new SymbolInfoListWindow(
+        key,
+        tr("Functions and Constants from Extension Packages"),
+        tr("Extension Functions"),
+        QString(),
+        tr("<No extension functions or constants>"),
+        QStringLiteral("extension_functions.rtf"),
+        provider(),
+        provider);
+    m_workspace->openEditor(win, SkinManager::instance().appIcon());
+}
+
+void MainWindow::onShowConstants() {
+    auto provider = [this]() -> QVector<SymbolInfoRow> {
+        const auto snapshot = buildProjectSnapshotForCompile();
+        return buildConstantsInfo(snapshot ? *snapshot : m_project);
+    };
+    const QString key = QStringLiteral("info:constants");
+    if (!m_workspace) return;
+    if (auto* existing = qobject_cast<SymbolInfoListWindow*>(m_workspace->findEditor(key))) {
+        existing->setRows(provider());
+        m_workspace->focusEditor(key);
+        return;
+    }
+    auto* win = new SymbolInfoListWindow(
+        key,
+        tr("All Constants"),
+        tr("Macros and Constants Defined"),
+        QString(),
+        tr("<No constants defined>"),
+        QStringLiteral("constants.rtf"),
+        provider(),
+        provider);
+    m_workspace->openEditor(win, SkinManager::instance().appIcon());
+}
+
+void MainWindow::onShowResourceNames() {
+    auto provider = [this]() -> QVector<SymbolInfoRow> {
+        const auto snapshot = buildProjectSnapshotForCompile();
+        return buildResourceNamesInfo(snapshot ? *snapshot : m_project);
+    };
+    const QString key = QStringLiteral("info:resource_names");
+    if (!m_workspace) return;
+    if (auto* existing = qobject_cast<SymbolInfoListWindow*>(m_workspace->findEditor(key))) {
+        existing->setRows(provider());
+        m_workspace->focusEditor(key);
+        return;
+    }
+    auto* win = new SymbolInfoListWindow(
+        key,
+        tr("All Resource Names"),
+        tr("Resource Names"),
+        tr("Click on a line to open the resource"),
+        tr("<No resources in project>"),
+        QStringLiteral("resource_names_list.rtf"),
+        provider(),
+        provider);
+    connect(win, &SymbolInfoListWindow::resourceActivated, this,
+            [this](ResourceCategory cat, const QString& resName, const QString& subScriptName) {
+                if (cat == ResourceCategory::Triggers) {
+                    onOpenSpecialNode(ResourceCategory::Triggers);
+                    return;
+                }
+                openResourceFromCode(cat, resName, subScriptName);
+            });
+    m_workspace->openEditor(win, SkinManager::instance().appIcon());
+}
+
+void MainWindow::onClearAllBookmarks() {
+    if (!m_workspace) return;
+    for (ResourceEditorWindow* ed : m_workspace->openEditors()) {
+        if (!ed) continue;
+        for (CodeEditorWidget* codeEd : ed->findChildren<CodeEditorWidget*>()) {
+            if (codeEd) codeEd->clearAllBookmarks();
+        }
     }
 }
 

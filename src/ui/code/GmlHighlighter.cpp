@@ -51,6 +51,7 @@ void GmlHighlighter::setProjectSymbols(const Project* project) {
     m_projectScripts.clear();
     m_projectMacros.clear();
     m_extensionFunctions.clear();
+    m_projectEnums.clear();
 
     if (project) {
         auto addRes = [&](const QStringList& names) {
@@ -96,8 +97,38 @@ void GmlHighlighter::setProjectSymbols(const Project* project) {
             for (const auto& fn : syms.functions) m_extensionFunctions.insert(fn.name);
             for (const QString& c : syms.constants) m_projectMacros.insert(c);
         }
+        const auto projEnums = GmlDictionary::collectProjectEnums(project);
+        for (auto it = projEnums.constBegin(); it != projEnums.constEnd(); ++it) {
+            m_projectEnums.insert(it.key(), QSet<QString>(it.value().begin(), it.value().end()));
+        }
     }
     rehighlight();
+}
+
+void GmlHighlighter::setDocumentEnums(const QHash<QString, QStringList>& enums) {
+    QHash<QString, QSet<QString>> next;
+    for (auto it = enums.constBegin(); it != enums.constEnd(); ++it) {
+        next.insert(it.key(), QSet<QString>(it.value().begin(), it.value().end()));
+    }
+    if (next == m_documentEnums) {
+        return;
+    }
+    m_documentEnums = std::move(next);
+    rehighlight();
+}
+
+bool GmlHighlighter::isKnownEnum(const QString& name) const {
+    return m_documentEnums.contains(name) || m_projectEnums.contains(name);
+}
+
+bool GmlHighlighter::isKnownEnumMember(const QString& enumName, const QString& memberName) const {
+    if (auto it = m_documentEnums.constFind(enumName); it != m_documentEnums.constEnd()) {
+        if (it.value().contains(memberName)) return true;
+    }
+    if (auto it = m_projectEnums.constFind(enumName); it != m_projectEnums.constEnd()) {
+        if (it.value().contains(memberName)) return true;
+    }
+    return false;
 }
 
 void GmlHighlighter::rebuildFormats() {
@@ -128,13 +159,29 @@ void GmlHighlighter::highlightBlock(const QString& text) {
 
     const int len = text.size();
     int i = 0;
-    bool inBlockComment = (previousBlockState() == 1);
+
+    // Block state encoding:
+    //   Low nibble (0..5): syntactic enum state (Normal, EnumExpectName, EnumExpectBrace, EnumMember, EnumInit)
+    //   Bit 4 (0x10): inside multi-line /* ... */ block comment (preserves underlying enum state on close)
+    constexpr int kStateNormal = 0;
+    constexpr int kStateEnumExpectName = 2;
+    constexpr int kStateEnumExpectBrace = 3;
+    constexpr int kStateEnumMember = 4;
+    constexpr int kStateEnumInit = 5;
+    constexpr int kCommentBit = 0x10;
+
+    const int prevRaw = previousBlockState();
+    bool inBlockComment = (prevRaw == 1) || ((prevRaw > 0) && ((prevRaw & kCommentBit) != 0));
+    int enumState = (prevRaw > 1) ? (prevRaw & 0x0F) : kStateNormal;
+    if (isShader) {
+        enumState = kStateNormal;
+    }
 
     if (inBlockComment) {
         const int endIdx = text.indexOf(QStringLiteral("*/"));
         if (endIdx < 0) {
             setFormat(0, len, m_fmtComment);
-            setCurrentBlockState(1);
+            setCurrentBlockState(isShader ? 1 : (kCommentBit | enumState));
             return;
         }
         setFormat(0, endIdx + 2, m_fmtComment);
@@ -142,9 +189,18 @@ void GmlHighlighter::highlightBlock(const QString& text) {
         inBlockComment = false;
     }
 
+    QString lastIdent;
+    bool afterDot = false;
+    int enumParenDepth = 0;
+
     while (i < len) {
         const QChar c = text[i];
         const QChar next = (i + 1 < len) ? text[i + 1] : QChar();
+
+        if (c.isSpace()) {
+            ++i;
+            continue;
+        }
 
         // Single-line comment
         if (c == QLatin1Char('/') && next == QLatin1Char('/')) {
@@ -156,7 +212,7 @@ void GmlHighlighter::highlightBlock(const QString& text) {
             const int endIdx = text.indexOf(QStringLiteral("*/"), i + 2);
             if (endIdx < 0) {
                 setFormat(i, len - i, m_fmtComment);
-                setCurrentBlockState(1);
+                setCurrentBlockState(isShader ? 1 : (kCommentBit | enumState));
                 return;
             }
             setFormat(i, (endIdx + 2) - i, m_fmtComment);
@@ -168,6 +224,8 @@ void GmlHighlighter::highlightBlock(const QString& text) {
             int j = i + 1;
             while (j < len && isIdentPart(text[j])) ++j;
             setFormat(i, j - i, m_fmtKeyword);
+            lastIdent.clear();
+            afterDot = false;
             i = j;
             continue;
         }
@@ -184,12 +242,27 @@ void GmlHighlighter::highlightBlock(const QString& text) {
             }
             if (j < len) ++j;
             setFormat(i, j - i, m_fmtValue);
+            lastIdent.clear();
+            afterDot = false;
             i = j;
             continue;
         }
         // In GML, `{` and `}` are keyword synonyms for `begin` / `end` (highlighted with Keywords color)
         if (!isShader && (c == QLatin1Char('{') || c == QLatin1Char('}'))) {
             setFormat(i, 1, m_fmtKeyword);
+            if (c == QLatin1Char('{')) {
+                if (enumState == kStateEnumExpectBrace || enumState == kStateEnumExpectName) {
+                    enumState = kStateEnumMember;
+                    enumParenDepth = 0;
+                }
+            } else {
+                if (enumState != kStateNormal) {
+                    enumState = kStateNormal;
+                    enumParenDepth = 0;
+                }
+            }
+            lastIdent.clear();
+            afterDot = false;
             ++i;
             continue;
         }
@@ -198,6 +271,8 @@ void GmlHighlighter::highlightBlock(const QString& text) {
             int j = i + 1;
             while (j < len && isHexDigit(text[j])) ++j;
             setFormat(i, j - i, m_fmtValue);
+            lastIdent.clear();
+            afterDot = false;
             i = j;
             continue;
         }
@@ -212,6 +287,8 @@ void GmlHighlighter::highlightBlock(const QString& text) {
                 if (isShader && j < len && (text[j] == QLatin1Char('f') || text[j] == QLatin1Char('F'))) ++j;
             }
             setFormat(i, j - i, m_fmtValue);
+            lastIdent.clear();
+            afterDot = false;
             i = j;
             continue;
         }
@@ -227,8 +304,29 @@ void GmlHighlighter::highlightBlock(const QString& text) {
                 } else if (dict.shaderBuiltIns(shType).contains(word)) {
                     setFormat(i, j - i, m_fmtFunction);
                 }
+            } else if (afterDot && isKnownEnum(lastIdent)) {
+                // Member access on a known enum: `Foo.BBB` -> coral-red constant color (incomplete/invalid stays normal)
+                if (isKnownEnumMember(lastIdent, word)) {
+                    setFormat(i, j - i, m_fmtConstant);
+                }
+                lastIdent.clear();
+                afterDot = false;
+            } else if (enumState == kStateEnumExpectName) {
+                setFormat(i, j - i, m_fmtConstant);
+                enumState = kStateEnumExpectBrace;
+                lastIdent = word;
+                afterDot = false;
+            } else if (enumState == kStateEnumMember) {
+                setFormat(i, j - i, m_fmtConstant);
+                enumState = kStateEnumInit;
+                enumParenDepth = 0;
+                lastIdent = word;
+                afterDot = false;
             } else {
-                if (dict.gmlKeywords().contains(word)) {
+                if (word == QStringLiteral("enum") && m_dialect == ProjectDialect::GMS14) {
+                    setFormat(i, j - i, m_fmtKeyword);
+                    enumState = kStateEnumExpectName;
+                } else if (dict.gmlKeywords().contains(word)) {
                     setFormat(i, j - i, m_fmtKeyword);
                 } else if (m_projectScripts.contains(word)) {
                     setFormat(i, j - i, m_fmtScript);
@@ -236,20 +334,44 @@ void GmlHighlighter::highlightBlock(const QString& text) {
                     setFormat(i, j - i, m_fmtFunction);
                 } else if (m_projectResources.contains(word)) {
                     setFormat(i, j - i, m_fmtResource);
-                } else if (m_projectMacros.contains(word) || dict.constants(m_dialect).contains(word)) {
+                } else if (isKnownEnum(word) || m_projectMacros.contains(word) || dict.constants(m_dialect).contains(word)) {
                     setFormat(i, j - i, m_fmtConstant);
                 } else if (dict.builtInVariables(m_dialect).contains(word)) {
                     setFormat(i, j - i, m_fmtVariable);
                 }
+                lastIdent = word;
+                afterDot = false;
             }
             i = j;
             continue;
         }
 
+        // Member access dot
+        if (!isShader && c == QLatin1Char('.')) {
+            afterDot = !lastIdent.isEmpty();
+            ++i;
+            continue;
+        }
+
+        // Track commas & parentheses inside enum initializer expressions
+        if (!isShader && enumState == kStateEnumInit) {
+            if (c == QLatin1Char('(') || c == QLatin1Char('[')) {
+                ++enumParenDepth;
+            } else if (c == QLatin1Char(')') || c == QLatin1Char(']')) {
+                if (enumParenDepth > 0) --enumParenDepth;
+            } else if (c == QLatin1Char(',') && enumParenDepth == 0) {
+                enumState = kStateEnumMember;
+            }
+        } else if (!isShader && enumState == kStateEnumExpectBrace && c == QLatin1Char(';')) {
+            enumState = kStateNormal;
+        }
+
+        lastIdent.clear();
+        afterDot = false;
         ++i;
     }
 
-    setCurrentBlockState(0);
+    setCurrentBlockState(isShader ? 0 : enumState);
 }
 
 } // namespace gmide

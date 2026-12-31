@@ -22,6 +22,41 @@
 
 namespace gmide {
 
+namespace {
+
+void normalizeAndMergeRanges(QVector<FontRange>& ranges) {
+    QVector<FontRange> valid;
+    valid.reserve(ranges.size());
+    for (const auto& r : ranges) {
+        const int a = qBound(0, r.start, 65535);
+        const int b = qBound(0, r.end, 65535);
+        if (a <= b) {
+            valid.append({a, b});
+        }
+    }
+    if (valid.isEmpty()) {
+        ranges.clear();
+        return;
+    }
+    std::sort(valid.begin(), valid.end(), [](const FontRange& x, const FontRange& y) {
+        return (x.start != y.start) ? (x.start < y.start) : (x.end < y.end);
+    });
+    QVector<FontRange> merged;
+    merged.reserve(valid.size());
+    merged.append(valid.first());
+    for (int i = 1; i < valid.size(); ++i) {
+        auto& cur = merged.last();
+        if (valid[i].start <= cur.end + 1) {
+            cur.end = qMax(cur.end, valid[i].end);
+        } else {
+            merged.append(valid[i]);
+        }
+    }
+    ranges = std::move(merged);
+}
+
+} // namespace
+
 // ============================================================================
 // Exact 1:1 TFontRange Dialog (313x259 client)
 // ============================================================================
@@ -42,7 +77,7 @@ FontRangeDialog::FontRangeDialog(const Project* project, QWidget* parent)
     auto* fromGrp = new QGroupBox(tr(" From Range "), body);
     fromGrp->setGeometry(14, 4, 191, 102);
 
-    m_firstEdit = new QLineEdit(QStringLiteral("32"), fromGrp);
+    m_firstEdit = new QLineEdit(QStringLiteral("0"), fromGrp);
     m_firstEdit->setGeometry(16, 26, 55, 19);
     m_firstEdit->setValidator(new QIntValidator(0, 65535, m_firstEdit));
     m_firstEdit->setStyleSheet(flatEdit);
@@ -51,7 +86,7 @@ FontRangeDialog::FontRangeDialog(const Project* project, QWidget* parent)
     tillLbl->setAlignment(Qt::AlignCenter);
     tillLbl->setGeometry(74, 28, 34, 15);
 
-    m_lastEdit = new QLineEdit(QStringLiteral("127"), fromGrp);
+    m_lastEdit = new QLineEdit(QStringLiteral("0"), fromGrp);
     m_lastEdit->setGeometry(112, 26, 56, 19);
     m_lastEdit->setValidator(new QIntValidator(0, 65535, m_lastEdit));
     m_lastEdit->setStyleSheet(flatEdit);
@@ -76,11 +111,16 @@ FontRangeDialog::FontRangeDialog(const Project* project, QWidget* parent)
     cancelBtn->setGeometry(230, 226, 75, 25);
 
     connect(normBtn,   &QPushButton::clicked, this, [this]() { setRangeValues(32, 127); });
-    connect(asciiBtn,  &QPushButton::clicked, this, [this]() { setRangeValues(0, 255); });
+    connect(asciiBtn,  &QPushButton::clicked, this, [this]() { setRangeValues(32, 255); });
     connect(digitsBtn, &QPushButton::clicked, this, [this]() { setRangeValues(48, 57); });
     connect(letterBtn, &QPushButton::clicked, this, [this]() { setRangeValues(65, 122); });
     connect(m_firstEdit, &QLineEdit::textEdited, this, &FontRangeDialog::rebuildPreviewFromRange);
     connect(m_lastEdit,  &QLineEdit::textEdited, this, &FontRangeDialog::rebuildPreviewFromRange);
+    connect(m_rangeText, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!m_syncing) {
+            m_useNumericRange = false;
+        }
+    });
 
     connect(fromCodeBtn, &QPushButton::clicked, this, [this]() {
         if (!m_project) return;
@@ -97,23 +137,42 @@ FontRangeDialog::FontRangeDialog(const Project* project, QWidget* parent)
                 }
             }
         }
-        collectCharactersIntoRanges(allText);
+        for (int i = 0; i < m_project->timelines.slotCount(); ++i) {
+            if (const auto* tl = m_project->timelines.atSlot(i)) {
+                for (const auto& m : tl->moments) {
+                    for (const auto& a : m.actions) {
+                        for (const auto& arg : a.arguments) allText += arg.value;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < m_project->rooms.slotCount(); ++i) {
+            if (const auto* rm = m_project->rooms.atSlot(i)) {
+                allText += rm->creationCode;
+                for (const auto& inst : rm->instances) allText += inst.creationCode;
+            }
+        }
+        populateTextWithUniqueChars(allText);
     });
 
     connect(fromFileBtn, &QPushButton::clicked, this, [this]() {
-        const QString path = QFileDialog::getOpenFileName(this, tr("Read Characters from File"), QString(), tr("Text Files (*.txt *.ini *.json *.csv);;All Files (*.*)"));
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Open text file for selecting font range"), QString(),
+            tr("Text Files (*.txt);;All Files (*.*)"));
         if (path.isEmpty()) return;
         QFile f(path);
         if (f.open(QIODevice::ReadOnly)) {
-            collectCharactersIntoRanges(QString::fromUtf8(f.readAll()));
+            populateTextWithUniqueChars(QString::fromUtf8(f.readAll()));
         }
     });
 
     connect(okBtn, &QPushButton::clicked, this, [this]() {
-        if (m_ranges.isEmpty()) {
-            const int a = qBound(0, m_firstEdit->text().toInt(), 65535);
-            const int b = qBound(a, m_lastEdit->text().toInt(), 65535);
-            m_ranges.append({a, b});
+        m_ranges.clear();
+        if (m_useNumericRange && m_numericFirst <= m_numericLast &&
+            (m_numericFirst > 0 || m_numericLast > 0)) {
+            m_ranges.append({m_numericFirst, m_numericLast});
+        } else {
+            m_ranges = rangesFromText(m_rangeText->toPlainText());
         }
         accept();
     });
@@ -121,7 +180,6 @@ FontRangeDialog::FontRangeDialog(const Project* project, QWidget* parent)
 
     applyCurrentSkin();
     setFixedSize(sizeHint());
-    setRangeValues(32, 127);
 }
 
 void FontRangeDialog::setRangeValues(int first, int last) {
@@ -134,19 +192,53 @@ void FontRangeDialog::setRangeValues(int first, int last) {
 
 void FontRangeDialog::rebuildPreviewFromRange() {
     if (m_syncing) return;
-    const int a = qBound(0, m_firstEdit->text().toInt(), 65535);
-    const int b = qBound(a, m_lastEdit->text().toInt(), 65535);
-    m_ranges = {{a, b}};
-    QString s;
-    const int cap = qMin(b, a + 1024);
-    s.reserve(cap - a + 1);
-    for (int c = a; c <= cap; ++c) {
-        if (c >= 32 && c != 127) s.append(QChar(c));
+    bool okA = false;
+    bool okB = false;
+    const int rawA = m_firstEdit->text().toInt(&okA);
+    const int rawB = m_lastEdit->text().toInt(&okB);
+    const int a = okA ? qBound(0, rawA, 65535) : 0;
+    const int b = okB ? qBound(0, rawB, 65535) : 0;
+
+    m_syncing = true;
+    if (a > b || (a == 0 && b == 0)) {
+        m_useNumericRange = false;
+        m_rangeText->clear();
+    } else {
+        m_useNumericRange = true;
+        m_numericFirst = a;
+        m_numericLast = b;
+        QString s;
+        const int startChar = qMax(32, a);
+        const int cap = qMin(b, startChar + 4096);
+        if (startChar <= cap) {
+            s.reserve(cap - startChar + 1);
+            for (int c = startChar; c <= cap; ++c) {
+                if (c != 127) s.append(QChar(c));
+            }
+        }
+        m_rangeText->setPlainText(s);
     }
-    m_rangeText->setPlainText(s);
+    m_syncing = false;
 }
 
-void FontRangeDialog::collectCharactersIntoRanges(const QString& text) {
+void FontRangeDialog::populateTextWithUniqueChars(const QString& text) {
+    QSet<int> seen;
+    QString unique;
+    unique.reserve(qMin(text.size(), 4096));
+    for (const QChar ch : text) {
+        const int u = ch.unicode();
+        if (u >= 32 && u != 127 && !seen.contains(u)) {
+            seen.insert(u);
+            unique.append(ch);
+        }
+    }
+    m_syncing = true;
+    m_useNumericRange = false;
+    m_rangeText->setPlainText(unique);
+    m_syncing = false;
+}
+
+QVector<FontRange> FontRangeDialog::rangesFromText(const QString& text) {
     QVector<int> codes;
     QSet<int> seen;
     for (const QChar ch : text) {
@@ -156,26 +248,23 @@ void FontRangeDialog::collectCharactersIntoRanges(const QString& text) {
             codes.append(u);
         }
     }
-    if (codes.isEmpty()) return;
+    if (codes.isEmpty()) {
+        return {};
+    }
     std::sort(codes.begin(), codes.end());
-    m_ranges.clear();
-    int start = codes.first(), prev = start;
+    QVector<FontRange> out;
+    int start = codes.first();
+    int prev = start;
     for (int i = 1; i < codes.size(); ++i) {
         if (codes[i] == prev + 1) {
             prev = codes[i];
         } else {
-            m_ranges.append({start, prev});
+            out.append({start, prev});
             start = prev = codes[i];
         }
     }
-    m_ranges.append({start, prev});
-    m_syncing = true;
-    m_firstEdit->setText(QString::number(codes.first()));
-    m_lastEdit->setText(QString::number(codes.last()));
-    QString s;
-    for (int u : codes) s.append(QChar(u));
-    m_rangeText->setPlainText(s);
-    m_syncing = false;
+    out.append({start, prev});
+    return out;
 }
 
 // ============================================================================
@@ -278,7 +367,7 @@ void FontEditorForm::buildGmsLayout() {
 
     // Right: UserTextBox (232, 8, 585, 141), Range ListBox1 (232, 155, 169, 145), ExamplePanel (407, 155, 410, 145)
     m_userTextBox = new QPlainTextEdit(this);
-    m_userTextBox->setPlainText(QStringLiteral("The quick brown fox jumps over the lazy dog.\n0123456789"));
+    m_userTextBox->setPlainText(QStringLiteral("Hello World!!"));
     m_userTextBox->setGeometry(232, 8, 585, 141);
 
     m_rangeList = new QListWidget(this);
@@ -297,6 +386,7 @@ void FontEditorForm::buildGmsLayout() {
 
     m_examplePanel = new QPlainTextEdit(this);
     m_examplePanel->setReadOnly(true);
+    m_examplePanel->setLineWrapMode(QPlainTextEdit::NoWrap);
     m_examplePanel->setGeometry(407, 155, 410, 145);
 
     auto* okBtn = new QPushButton(
@@ -479,25 +569,50 @@ void FontEditorForm::refreshFontPreview() {
     if (m_userTextBox) m_userTextBox->setFont(f);
     if (m_examplePanel) {
         m_examplePanel->setFont(f);
-        QString chars;
-        int total = 0;
-        for (const auto& r : m_working.ranges) {
-            for (int c = qMax(32, r.start); c <= r.end && total < 1024; ++c) {
-                if (c == 127) continue;
-                chars.append(QChar(c));
-                ++total;
+        if (m_isGms) {
+            // Exact GMS 1.4 TFontForm.UpdateRangeDisplays: one line per range, skipping <= 32 & 127
+            QStringList lines;
+            lines.reserve(m_working.ranges.size());
+            for (const auto& r : m_working.ranges) {
+                QString line;
+                const int startC = qMax(33, r.start);
+                const int cap = qMin(r.end, startC + 2047);
+                if (startC <= cap) {
+                    line.reserve(cap - startC + 1);
+                    for (int c = startC; c <= cap; ++c) {
+                        if (c == 127) continue;
+                        line.append(QChar(c));
+                    }
+                }
+                lines.append(line);
             }
+            m_examplePanel->setPlainText(lines.join(QLatin1Char('\n')));
+        } else {
+            QString chars;
+            int total = 0;
+            for (const auto& r : m_working.ranges) {
+                for (int c = qMax(32, r.start); c <= r.end && total < 1024; ++c) {
+                    if (c == 127) continue;
+                    chars.append(QChar(c));
+                    ++total;
+                }
+            }
+            m_examplePanel->setPlainText(chars);
         }
-        m_examplePanel->setPlainText(chars);
     }
 }
 
 void FontEditorForm::onAddRange() {
     FontRangeDialog dlg(m_project, this);
     if (dlg.exec() == QDialog::Accepted) {
-        for (const auto& r : dlg.resultRanges()) {
+        const auto added = dlg.resultRanges();
+        if (added.isEmpty()) {
+            return;
+        }
+        for (const auto& r : added) {
             m_working.ranges.append(r);
         }
+        normalizeAndMergeRanges(m_working.ranges);
         setDirty(true);
         refreshRangeList();
         refreshFontPreview();

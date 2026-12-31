@@ -82,6 +82,7 @@ private:
     AppSettings m_settings;
     bool m_isGms = true;
     bool m_syncingTab = false;
+    bool m_preserveTrailingNewline = true;
 
     QToolBar* m_toolBar = nullptr;
     QLineEdit* m_nameEdit = nullptr;

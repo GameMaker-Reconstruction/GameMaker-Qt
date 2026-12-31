@@ -12,6 +12,9 @@
 #include <QSet>
 #include <QVector>
 #include <QWidget>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
 
 class QCheckBox;
 class QComboBox;
@@ -128,11 +131,22 @@ private:
     bool handleSmartEnter();
     bool handleSmartHome(QKeyEvent* event);
     void updateActiveIndentScope();
+    void rebuildProjectEnums();
+    void syncDocumentEnums(bool forceRefresh = false);
+    bool enumMemberContextAtCursor(QString& outEnumName,
+                                   QString& outMemberPrefix,
+                                   QStringList& outMembers) const;
 
     QWidget* m_gutter = nullptr;
     GmlHighlighter* m_highlighter = nullptr;
     CodeCompletionPopup* m_completionPopup = nullptr;
     QTimer* m_syntaxTimer = nullptr;
+
+    QHash<QString, QStringList> m_projectEnums;
+    QHash<QString, QStringList> m_localEnums;
+    std::unordered_map<std::string, std::unordered_map<std::string, int64_t>> m_projectCompiledEnums;
+    QVector<GmlCompletionItem> m_baseCompletionItems;
+    bool m_completionInEnumMemberMode = false;
 
     int m_activeGuideLevel = -1;
     int m_activeGuideStartBlock = -1;

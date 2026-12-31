@@ -109,4 +109,72 @@ private:
     QLabel* m_statusLabel = nullptr;
 };
 
+struct SymbolInfoRow {
+    QString text;
+    QColor color;
+    bool hasResourceTarget = false;
+    ResourceCategory category = ResourceCategory::Sprites;
+    QString resourceName;
+    QString subScriptName;
+};
+
+// Builders for GMS 1.4 Scripts -> Show Built-in Variables / Functions / Extension Functions / Constants / Resource Names
+QVector<SymbolInfoRow> buildBuiltInVariablesInfo(ProjectDialect dialect);
+QVector<SymbolInfoRow> buildBuiltInFunctionsInfo(ProjectDialect dialect);
+QVector<SymbolInfoRow> buildExtensionSymbolsInfo(const Project& project);
+QVector<SymbolInfoRow> buildConstantsInfo(const Project& project);
+QVector<SymbolInfoRow> buildResourceNamesInfo(const Project& project);
+
+// Exact 1:1 GMS 1.4 TScriptInfoForm for built-in variables, functions, extension symbols,
+// constants, and clickable resource names list.
+class SymbolInfoListWindow : public ResourceEditorWindow {
+    Q_OBJECT
+public:
+    using RefreshProvider = std::function<QVector<SymbolInfoRow>()>;
+
+    SymbolInfoListWindow(const QString& resourceKey,
+                         const QString& windowTitle,
+                         const QString& columnHeader,
+                         const QString& defaultStatusText,
+                         const QString& emptyPlaceholder,
+                         const QString& defaultSaveFileName,
+                         const QVector<SymbolInfoRow>& initialRows,
+                         RefreshProvider refreshProvider,
+                         QWidget* parent = nullptr);
+
+    void setRows(const QVector<SymbolInfoRow>& rows);
+
+signals:
+    void resourceActivated(ResourceCategory category, const QString& resourceName, const QString& subScriptName);
+
+private slots:
+    void onSaveReport();
+    void onPrintReport();
+    void onRefreshReport();
+
+private:
+    void applyGridStyle();
+    void populateTable();
+    void activateRow(int row);
+
+    QString m_windowTitle;
+    QString m_columnHeader;
+    QString m_defaultStatusText;
+    QString m_emptyPlaceholder;
+    QString m_defaultSaveFileName;
+    QVector<SymbolInfoRow> m_rows;
+    RefreshProvider m_refreshProvider;
+
+    QToolBar* m_toolBar = nullptr;
+    QTableWidget* m_table = nullptr;
+    QStatusBar* m_statusBar = nullptr;
+    QLabel* m_statusLabel = nullptr;
+};
+
+// Exact 1:1 GMS 1.4 "Finding a Resource" input dialog (Edit -> Find Resource..., Ctrl+R).
+class FindResourceDialog {
+public:
+    static bool askResourceName(QWidget* parent, QString& outName);
+};
+
 } // namespace gmide

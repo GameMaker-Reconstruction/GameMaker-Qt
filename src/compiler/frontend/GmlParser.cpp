@@ -1,4 +1,5 @@
 #include "compiler/frontend/GmlParser.h"
+#include "compiler/frontend/GmlBuiltins.h"
 #include "compiler/frontend/GmlLexer.h"
 
 #include <cmath>
@@ -32,24 +33,80 @@ bool isBlockClose(TokenKind k) noexcept {
     return k == TokenKind::RBrace || k == TokenKind::KwEnd;
 }
 
-// Evaluate a simple constant integer expression for `enum` member initializers
-bool evalConstInt(const ExprNode* e, int64_t& out) noexcept {
+// Evaluate a constant integer expression for `enum` member initializers
+// Supports arithmetic, bitwise/shift, ternary, built-in GML constants, same-enum members,
+// and qualified `EnumName.Member` references.
+bool evalConstInt(
+    const ExprNode* e,
+    int64_t& out,
+    const std::unordered_map<std::string, int64_t>* currentEnumMembers = nullptr,
+    const std::unordered_map<std::string, std::unordered_map<std::string, int64_t>>* localEnums = nullptr,
+    const CompileSymbolTable* symbols = nullptr) noexcept {
     if (!e) return false;
     switch (e->kind) {
     case ExprKind::Number:
         out = e->isInt64 ? e->int64Value : static_cast<int64_t>(e->numberValue);
         return true;
+    case ExprKind::Ident: {
+        if (currentEnumMembers) {
+            if (auto it = currentEnumMembers->find(e->text); it != currentEnumMembers->end()) {
+                out = it->second;
+                return true;
+            }
+        }
+        double cval = 0.0;
+        if (GmlBuiltins::findConstant(e->text, cval)) {
+            out = static_cast<int64_t>(cval);
+            return true;
+        }
+        return false;
+    }
+    case ExprKind::Member: {
+        if (e->left && e->left->kind == ExprKind::Ident) {
+            if (localEnums) {
+                if (auto eit = localEnums->find(e->left->text); eit != localEnums->end()) {
+                    if (auto mit = eit->second.find(e->text); mit != eit->second.end()) {
+                        out = mit->second;
+                        return true;
+                    }
+                }
+            }
+            if (symbols) {
+                if (auto eit = symbols->enums.find(e->left->text); eit != symbols->enums.end()) {
+                    if (auto mit = eit->second.find(e->text); mit != eit->second.end()) {
+                        out = mit->second;
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
     case ExprKind::Unary: {
         int64_t v = 0;
-        if (!evalConstInt(e->left, v)) return false;
+        if (!evalConstInt(e->left, v, currentEnumMembers, localEnums, symbols)) return false;
         if (e->op == TokenKind::Minus) { out = -v; return true; }
         if (e->op == TokenKind::Plus) { out = v; return true; }
         if (e->op == TokenKind::BitNot) { out = ~v; return true; }
+        if (e->op == TokenKind::Bang || e->op == TokenKind::KwNot) { out = (v == 0) ? 1 : 0; return true; }
         return false;
+    }
+    case ExprKind::Ternary: {
+        int64_t c = 0, t = 0, f = 0;
+        if (!evalConstInt(e->left, c, currentEnumMembers, localEnums, symbols) ||
+            !evalConstInt(e->right, t, currentEnumMembers, localEnums, symbols) ||
+            !evalConstInt(e->third, f, currentEnumMembers, localEnums, symbols)) {
+            return false;
+        }
+        out = (c != 0) ? t : f;
+        return true;
     }
     case ExprKind::Binary: {
         int64_t l = 0, r = 0;
-        if (!evalConstInt(e->left, l) || !evalConstInt(e->right, r)) return false;
+        if (!evalConstInt(e->left, l, currentEnumMembers, localEnums, symbols) ||
+            !evalConstInt(e->right, r, currentEnumMembers, localEnums, symbols)) {
+            return false;
+        }
         switch (e->op) {
         case TokenKind::Plus: out = l + r; return true;
         case TokenKind::Minus: out = l - r; return true;
@@ -69,6 +126,15 @@ bool evalConstInt(const ExprNode* e, int64_t& out) noexcept {
         case TokenKind::BitOr: out = l | r; return true;
         case TokenKind::BitAnd: out = l & r; return true;
         case TokenKind::BitXor: out = l ^ r; return true;
+        case TokenKind::EqEq: out = (l == r) ? 1 : 0; return true;
+        case TokenKind::NotEq: out = (l != r) ? 1 : 0; return true;
+        case TokenKind::Lt: out = (l < r) ? 1 : 0; return true;
+        case TokenKind::Le: out = (l <= r) ? 1 : 0; return true;
+        case TokenKind::Gt: out = (l > r) ? 1 : 0; return true;
+        case TokenKind::Ge: out = (l >= r) ? 1 : 0; return true;
+        case TokenKind::LogAnd: out = (l != 0 && r != 0) ? 1 : 0; return true;
+        case TokenKind::LogOr: out = (l != 0 || r != 0) ? 1 : 0; return true;
+        case TokenKind::LogXor: out = ((l != 0) != (r != 0)) ? 1 : 0; return true;
         default: return false;
         }
     }
@@ -458,7 +524,7 @@ private:
             if (match(TokenKind::Assign)) {
                 ExprNode* init = parseExpression();
                 int64_t evaluated = 0;
-                if (evalConstInt(init, evaluated)) {
+                if (evalConstInt(init, evaluated, &members, &m_localEnums, &m_symbols)) {
                     nextVal = evaluated;
                 } else {
                     errorAt(peek(), QStringLiteral("Enum value must be a constant integer expression"));
@@ -774,11 +840,15 @@ private:
                 }
                 const GmlToken field = advance();
                 // Resolve enum member constant immediately if `EnumName.Member`
-                if (expr->kind == ExprKind::Ident) {
+                if (expr->kind == ExprKind::Ident &&
+                    !m_prog.localVarSet.count(expr->text) &&
+                    !m_symbols.resources.count(expr->text)) {
                     const std::string fieldKey(field.lexeme);
                     int64_t enumVal = 0;
+                    bool isKnownEnum = false;
                     bool foundEnum = false;
                     if (auto lit = m_localEnums.find(expr->text); lit != m_localEnums.end()) {
+                        isKnownEnum = true;
                         if (auto mit = lit->second.find(fieldKey); mit != lit->second.end()) {
                             enumVal = mit->second;
                             foundEnum = true;
@@ -786,6 +856,7 @@ private:
                     }
                     if (!foundEnum) {
                         if (auto eit = m_symbols.enums.find(expr->text); eit != m_symbols.enums.end()) {
+                            isKnownEnum = true;
                             if (auto mit = eit->second.find(fieldKey); mit != eit->second.end()) {
                                 enumVal = mit->second;
                                 foundEnum = true;
@@ -797,6 +868,15 @@ private:
                         num->numberValue = static_cast<double>(enumVal);
                         num->int64Value = enumVal;
                         num->isInt64 = (enumVal > 2147483647LL || enumVal < -2147483648LL);
+                        expr = num;
+                        continue;
+                    }
+                    if (isKnownEnum) {
+                        errorAt(field, QStringLiteral("Unknown enum entry '%1' in enum '%2'")
+                                           .arg(QString::fromStdString(fieldKey),
+                                                QString::fromStdString(expr->text)));
+                        ExprNode* num = m_prog.allocExpr(ExprKind::Number, dot.line, dot.column);
+                        num->numberValue = 0.0;
                         expr = num;
                         continue;
                     }
@@ -932,6 +1012,153 @@ bool GmlParser::parse(std::string_view source,
         }
     }
     return !impl.hasErrors();
+}
+
+bool GmlParser::evalConstantIntExpr(std::string_view exprSource,
+                                    const CompileSymbolTable& symbols,
+                                    const std::string& activeEnumName,
+                                    int64_t& outValue) {
+    QVector<CompileDiagnostic> dummyDiags;
+    const auto tokens = GmlLexer::tokenize(exprSource, QString(), dummyDiags);
+    if (tokens.empty() || tokens.front().kind == TokenKind::Eof) {
+        return false;
+    }
+    GmlProgram prog;
+    ParserImpl impl(tokens, QString(), symbols, prog, dummyDiags);
+    ExprNode* expr = impl.parseExpression();
+    if (!expr || impl.hasErrors()) {
+        return false;
+    }
+    const std::unordered_map<std::string, int64_t>* activeMembers = nullptr;
+    if (!activeEnumName.empty()) {
+        if (auto it = symbols.enums.find(activeEnumName); it != symbols.enums.end()) {
+            activeMembers = &it->second;
+        }
+    }
+    return evalConstInt(expr, outValue, activeMembers, nullptr, &symbols);
+}
+
+void GmlGlobalPrescanner::scanSource(std::string_view sourceUtf8, CompileSymbolTable& symbols) {
+    if (sourceUtf8.find("globalvar") == std::string_view::npos &&
+        sourceUtf8.find("enum") == std::string_view::npos) {
+        return;
+    }
+    QVector<CompileDiagnostic> dummyDiags;
+    const auto toks = GmlLexer::tokenize(sourceUtf8, QString(), dummyDiags);
+    for (size_t i = 0; i + 1 < toks.size(); ++i) {
+        if (toks[i].kind == TokenKind::KwGlobalVar) {
+            size_t j = i + 1;
+            while (j < toks.size() && toks[j].kind == TokenKind::Identifier) {
+                symbols.globalVars.insert(std::string(toks[j].lexeme));
+                ++j;
+                if (j < toks.size() && toks[j].kind == TokenKind::Comma) {
+                    ++j;
+                } else {
+                    break;
+                }
+            }
+            i = j;
+        } else if (toks[i].kind == TokenKind::KwEnum &&
+                   i + 2 < toks.size() &&
+                   toks[i + 1].kind == TokenKind::Identifier &&
+                   toks[i + 2].kind == TokenKind::LBrace) {
+            PendingEnum pe;
+            pe.name.assign(toks[i + 1].lexeme);
+            // Ensure the enum entry exists even if its body is empty
+            symbols.enums[pe.name];
+            size_t j = i + 3;
+            while (j < toks.size() && toks[j].kind != TokenKind::RBrace && toks[j].kind != TokenKind::Eof) {
+                if (toks[j].kind != TokenKind::Identifier) {
+                    ++j;
+                    continue;
+                }
+                PendingMember pm;
+                pm.name.assign(toks[j].lexeme);
+                ++j;
+                if (j < toks.size() && toks[j].kind == TokenKind::Assign) {
+                    ++j;
+                    const size_t startIdx = j;
+                    int parenDepth = 0;
+                    int bracketDepth = 0;
+                    while (j < toks.size() && toks[j].kind != TokenKind::Eof) {
+                        const TokenKind k = toks[j].kind;
+                        if (k == TokenKind::LParen) {
+                            ++parenDepth;
+                        } else if (k == TokenKind::RParen) {
+                            if (parenDepth > 0) --parenDepth;
+                        } else if (k == TokenKind::LBracket || k == TokenKind::LBracketBar ||
+                                   k == TokenKind::LBracketQ || k == TokenKind::LBracketHash ||
+                                   k == TokenKind::LBracketAt) {
+                            ++bracketDepth;
+                        } else if (k == TokenKind::RBracket) {
+                            if (bracketDepth > 0) --bracketDepth;
+                        } else if (parenDepth == 0 && bracketDepth == 0 &&
+                                   (k == TokenKind::Comma || k == TokenKind::RBrace)) {
+                            break;
+                        }
+                        ++j;
+                    }
+                    if (j > startIdx) {
+                        const char* beg = toks[startIdx].lexeme.data();
+                        const char* end = toks[j - 1].lexeme.data() + toks[j - 1].lexeme.size();
+                        if (beg && end >= beg) {
+                            pm.initExpr.assign(beg, static_cast<size_t>(end - beg));
+                        }
+                    }
+                }
+                pe.members.push_back(std::move(pm));
+                if (j < toks.size() && toks[j].kind == TokenKind::Comma) {
+                    ++j;
+                } else {
+                    break;
+                }
+            }
+            m_pendingEnums.push_back(std::move(pe));
+            i = j;
+        }
+    }
+}
+
+void GmlGlobalPrescanner::resolveEnums(CompileSymbolTable& symbols) {
+    if (m_pendingEnums.empty()) {
+        return;
+    }
+    for (int pass = 0; pass < 8; ++pass) {
+        bool anyChanged = false;
+        for (const auto& pe : m_pendingEnums) {
+            auto& members = symbols.enums[pe.name];
+            int64_t nextVal = 0;
+            bool haveNext = true;
+            for (const auto& pm : pe.members) {
+                if (pm.initExpr.empty()) {
+                    if (haveNext) {
+                        auto it = members.find(pm.name);
+                        if (it == members.end() || it->second != nextVal) {
+                            members[pm.name] = nextVal;
+                            anyChanged = true;
+                        }
+                        ++nextVal;
+                    }
+                } else {
+                    int64_t val = 0;
+                    if (GmlParser::evalConstantIntExpr(pm.initExpr, symbols, pe.name, val)) {
+                        auto it = members.find(pm.name);
+                        if (it == members.end() || it->second != val) {
+                            members[pm.name] = val;
+                            anyChanged = true;
+                        }
+                        nextVal = val + 1;
+                        haveNext = true;
+                    } else {
+                        haveNext = false;
+                    }
+                }
+            }
+        }
+        if (!anyChanged) {
+            break;
+        }
+    }
 }
 
 } // namespace gmide::compiler

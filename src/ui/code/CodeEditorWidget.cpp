@@ -802,6 +802,7 @@ public:
             case CompletionKind::Variable: kindColor = QColor(120, 184, 255); break;
             case CompletionKind::Constant: kindColor = QColor(255, 136, 136); break;
             case CompletionKind::Macro:    kindColor = QColor(255, 136, 136); break;
+            case CompletionKind::Enum:     kindColor = QColor(255, 136, 136); break;
             case CompletionKind::Keyword:  kindColor = QColor(232, 208, 104); break;
             case CompletionKind::Resource: kindColor = QColor(136, 224, 136); break;
             }
@@ -812,6 +813,7 @@ public:
             case CompletionKind::Variable: kindColor = QColor(0, 80, 160); break;
             case CompletionKind::Constant: kindColor = QColor(160, 32, 32); break;
             case CompletionKind::Macro:    kindColor = QColor(160, 32, 32); break;
+            case CompletionKind::Enum:     kindColor = QColor(160, 32, 32); break;
             case CompletionKind::Keyword:  kindColor = QColor(96, 80, 0); break;
             case CompletionKind::Resource: kindColor = QColor(0, 112, 32); break;
             }
@@ -1097,6 +1099,7 @@ CodeEditorWidget::CodeEditorWidget(QWidget* parent) : QPlainTextEdit(parent) {
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditorWidget::updateCalltip);
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditorWidget::scheduleSyntaxCheck);
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditorWidget::updateActiveIndentScope);
+    connect(this, &QPlainTextEdit::textChanged, this, [this]() { syncDocumentEnums(false); });
 
     updateLineNumberAreaWidth(0);
 }
@@ -1117,13 +1120,19 @@ void CodeEditorWidget::configure(const AppSettings& settings,
     m_highlighter->setLanguage(language);
     m_highlighter->setProjectSymbols(project);
 
+    m_completionInEnumMemberMode = false;
     if (language == CodeLanguage::Gml) {
-        m_completionPopup->setItems(GmlDictionary::instance().completionItems(dialect, project));
+        rebuildProjectEnums();
+        syncDocumentEnums(true);
     } else {
+        m_projectEnums.clear();
+        m_localEnums.clear();
+        m_projectCompiledEnums.clear();
         const QString shType = (language == CodeLanguage::ShaderHlsl)
                                    ? QStringLiteral("HLSL")
                                    : QStringLiteral("GLSL");
-        m_completionPopup->setItems(GmlDictionary::instance().shaderCompletionItems(shType));
+        m_baseCompletionItems = GmlDictionary::instance().shaderCompletionItems(shType);
+        m_completionPopup->setItems(m_baseCompletionItems);
     }
 
     applyPaletteAndFont(SkinManager::instance().codePalette(), settings);
@@ -1134,12 +1143,185 @@ void CodeEditorWidget::refreshProjectSymbols() {
     if (m_highlighter) {
         m_highlighter->setProjectSymbols(m_project);
     }
-    if (m_completionPopup) {
-        m_completionPopup->setItems(GmlDictionary::instance().completionItems(m_dialect, m_project));
-    }
+    rebuildProjectEnums();
+    syncDocumentEnums(true);
     if (m_syntaxCheckEnabled) {
         runSyntaxCheckNow();
     }
+}
+
+void CodeEditorWidget::rebuildProjectEnums() {
+    m_projectEnums.clear();
+    m_projectCompiledEnums.clear();
+    if (!m_project || m_language != CodeLanguage::Gml || m_dialect != ProjectDialect::GMS14) {
+        return;
+    }
+
+    m_projectEnums = GmlDictionary::collectProjectEnums(m_project);
+
+    // Pre-resolve integer values for live syntax checking (cached once per project symbol refresh)
+    compiler::CompileSymbolTable tmpSyms;
+    for (const auto& m : m_project->macros) {
+        if (!m.name.isEmpty()) tmpSyms.macros[m.name.toStdString()] = m.value.toStdString();
+    }
+    for (const auto& cfg : m_project->gmsConfigs) {
+        if (cfg.name == m_project->activeConfigName) {
+            for (const auto& m : cfg.configMacros) {
+                if (!m.name.isEmpty()) tmpSyms.macros[m.name.toStdString()] = m.value.toStdString();
+            }
+            break;
+        }
+    }
+    for (const auto& ext : m_project->gmsExtensions) {
+        for (const auto& ef : ext.files) {
+            for (const auto& c : ef.constants) {
+                if (!c.name.isEmpty()) tmpSyms.macros[c.name.toStdString()] = c.value.toStdString();
+            }
+        }
+    }
+
+    compiler::GmlGlobalPrescanner prescanner;
+    auto scanStr = [&](const QString& code) {
+        if (code.isEmpty()) return;
+        const QByteArray u = code.toUtf8();
+        prescanner.scanSource(std::string_view(u.constData(), static_cast<size_t>(u.size())), tmpSyms);
+    };
+    for (int i = 0; i < m_project->scripts.slotCount(); ++i) {
+        if (const auto* sc = m_project->scripts.atSlot(i)) scanStr(sc->code);
+    }
+    for (int i = 0; i < m_project->objects.slotCount(); ++i) {
+        if (const auto* obj = m_project->objects.atSlot(i)) {
+            for (const auto& ev : obj->events) {
+                for (const auto& act : ev.actions) {
+                    if ((act.kind == 7 || (act.libId == 1 && act.id == 603)) && !act.arguments.isEmpty()) {
+                        scanStr(act.arguments.first().value);
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; i < m_project->timelines.slotCount(); ++i) {
+        if (const auto* tl = m_project->timelines.atSlot(i)) {
+            for (const auto& mom : tl->moments) {
+                for (const auto& act : mom.actions) {
+                    if ((act.kind == 7 || (act.libId == 1 && act.id == 603)) && !act.arguments.isEmpty()) {
+                        scanStr(act.arguments.first().value);
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; i < m_project->rooms.slotCount(); ++i) {
+        if (const auto* rm = m_project->rooms.atSlot(i)) {
+            scanStr(rm->creationCode);
+            for (const auto& inst : rm->instances) scanStr(inst.creationCode);
+        }
+    }
+    prescanner.resolveEnums(tmpSyms);
+    m_projectCompiledEnums = std::move(tmpSyms.enums);
+}
+
+void CodeEditorWidget::syncDocumentEnums(bool forceRefresh) {
+    if (m_language != CodeLanguage::Gml) {
+        return;
+    }
+
+    QHash<QString, QStringList> nextLocal;
+    if (m_dialect == ProjectDialect::GMS14) {
+        const QString docText = toPlainText();
+        if (docText.contains(QStringLiteral("enum"))) {
+            GmlDictionary::extractEnumsFromCode(docText, nextLocal);
+        }
+    }
+
+    const bool localChanged = (nextLocal != m_localEnums);
+    if (!forceRefresh && !localChanged) {
+        return;
+    }
+    m_localEnums = std::move(nextLocal);
+
+    if (m_highlighter) {
+        m_highlighter->setDocumentEnums(m_localEnums);
+    }
+
+    QVector<GmlCompletionItem> items = GmlDictionary::instance().completionItems(m_dialect, m_project);
+    if (m_dialect == ProjectDialect::GMS14 && !m_localEnums.isEmpty()) {
+        QSet<QString> existing;
+        existing.reserve(items.size());
+        for (const auto& it : items) existing.insert(it.name);
+        bool addedAny = false;
+        for (auto it = m_localEnums.constBegin(); it != m_localEnums.constEnd(); ++it) {
+            if (!it.key().isEmpty() && !existing.contains(it.key())) {
+                items.append({it.key(), QStringLiteral("enum"), QString(), CompletionKind::Enum});
+                existing.insert(it.key());
+                addedAny = true;
+            }
+        }
+        if (addedAny) {
+            std::sort(items.begin(), items.end(), [](const GmlCompletionItem& a, const GmlCompletionItem& b) {
+                return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+            });
+        }
+    }
+    m_baseCompletionItems = std::move(items);
+    if (m_completionPopup && !m_completionInEnumMemberMode) {
+        m_completionPopup->setItems(m_baseCompletionItems);
+    }
+}
+
+bool CodeEditorWidget::enumMemberContextAtCursor(QString& outEnumName,
+                                                 QString& outMemberPrefix,
+                                                 QStringList& outMembers) const {
+    outEnumName.clear();
+    outMemberPrefix.clear();
+    outMembers.clear();
+    if (m_language != CodeLanguage::Gml || m_dialect != ProjectDialect::GMS14) {
+        return false;
+    }
+
+    const QTextCursor tc = textCursor();
+    const QString line = tc.block().text();
+    const int col = tc.positionInBlock();
+
+    int memStart = col;
+    while (memStart > 0 && (line[memStart - 1].isLetterOrNumber() || line[memStart - 1] == QLatin1Char('_'))) {
+        --memStart;
+    }
+    outMemberPrefix = line.mid(memStart, col - memStart);
+
+    // Expect '.' right before the member prefix (allowing optional spaces around '.')
+    int dotPos = memStart - 1;
+    while (dotPos >= 0 && line[dotPos].isSpace()) --dotPos;
+    if (dotPos < 0 || line[dotPos] != QLatin1Char('.')) {
+        return false;
+    }
+
+    int qualEnd = dotPos;
+    while (qualEnd > 0 && line[qualEnd - 1].isSpace()) --qualEnd;
+    int qualStart = qualEnd;
+    while (qualStart > 0 && (line[qualStart - 1].isLetterOrNumber() || line[qualStart - 1] == QLatin1Char('_'))) {
+        --qualStart;
+    }
+    if (qualStart >= qualEnd) {
+        return false;
+    }
+    outEnumName = line.mid(qualStart, qualEnd - qualStart);
+
+    bool found = false;
+    auto collectFrom = [&](const QHash<QString, QStringList>& map) {
+        auto it = map.constFind(outEnumName);
+        if (it != map.constEnd()) {
+            found = true;
+            for (const QString& m : it.value()) {
+                if (!outMembers.contains(m)) {
+                    outMembers.append(m);
+                }
+            }
+        }
+    };
+    collectFrom(m_localEnums);
+    collectFrom(m_projectEnums);
+    return found;
 }
 
 void CodeEditorWidget::applyPaletteAndFont(const ColPalette& palette, const AppSettings& settings) {
@@ -1201,6 +1383,47 @@ QWidget* CodeEditorWidget::completionPopupWidget() const {
 
 void CodeEditorWidget::showCompletionPopup(bool forceShowAll) {
     if (!m_completionPopup) return;
+
+    // Check enum member completion (`Foo.` or `Foo.BB`) first — matches GMS 1.4 1:1
+    QString enumName;
+    QString memberPrefix;
+    QStringList enumMembers;
+    if (enumMemberContextAtCursor(enumName, memberPrefix, enumMembers)) {
+        if (enumMembers.isEmpty()) {
+            m_completionPopup->hide();
+            return;
+        }
+        QVector<GmlCompletionItem> memberItems;
+        memberItems.reserve(enumMembers.size());
+        for (const QString& m : enumMembers) {
+            memberItems.append({m, QStringLiteral("enum"), QString(), CompletionKind::Enum});
+        }
+        std::sort(memberItems.begin(), memberItems.end(),
+                  [](const GmlCompletionItem& a, const GmlCompletionItem& b) {
+                      return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+                  });
+        m_completionInEnumMemberMode = true;
+        m_completionPopup->setItems(std::move(memberItems));
+        if (m_completionPopup->filterPrefix(memberPrefix) <= 0) {
+            m_completionPopup->hide();
+            return;
+        }
+        QTextCursor anchorCur = textCursor();
+        if (!memberPrefix.isEmpty()) {
+            anchorCur.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, memberPrefix.size());
+        }
+        const QRect cr = cursorRect(anchorCur);
+        const QPoint gBottom = viewport()->mapToGlobal(cr.bottomLeft());
+        const QPoint gTop = viewport()->mapToGlobal(cr.topLeft());
+        m_completionPopup->showAtCursor(gBottom, gTop);
+        return;
+    }
+
+    if (m_completionInEnumMemberMode) {
+        m_completionInEnumMemberMode = false;
+        m_completionPopup->setItems(m_baseCompletionItems);
+    }
+
     const QString prefix = wordUnderCursor();
     if (!forceShowAll && prefix.size() < 2) {
         m_completionPopup->hide();
@@ -1312,6 +1535,21 @@ void CodeEditorWidget::runSyntaxCheckNow() {
                 }
             }
         }
+        auto regRes = [&](const QStringList& names) {
+            for (const QString& n : names) {
+                if (!n.isEmpty()) symbols.resources[n.toStdString()] = 0;
+            }
+        };
+        regRes(m_project->sprites.activeNames());
+        regRes(m_project->sounds.activeNames());
+        regRes(m_project->backgrounds.activeNames());
+        regRes(m_project->paths.activeNames());
+        regRes(m_project->shaders.activeNames());
+        regRes(m_project->fonts.activeNames());
+        regRes(m_project->timelines.activeNames());
+        regRes(m_project->objects.activeNames());
+        regRes(m_project->rooms.activeNames());
+        symbols.enums = m_projectCompiledEnums;
     }
 
     const QByteArray utf8 = text.toUtf8();
@@ -1817,8 +2055,8 @@ void CodeEditorWidget::updateCalltip() {
         }
         const QString fn = lineText.mid(start + 1, end - start);
         QString sig = GmlDictionary::instance().functionSignature(m_dialect, fn);
-        if (sig.isEmpty() && m_completionPopup) {
-            for (const auto& item : m_completionPopup->allItems()) {
+        if (sig.isEmpty()) {
+            for (const auto& item : m_baseCompletionItems) {
                 if ((item.kind == CompletionKind::Script || item.kind == CompletionKind::Function) &&
                     !item.params.isEmpty() && item.name.compare(fn, Qt::CaseInsensitive) == 0) {
                     sig = item.name + item.params;
@@ -2994,15 +3232,16 @@ void CodeEditorWidget::keyPressEvent(QKeyEvent* event) {
 
     QPlainTextEdit::keyPressEvent(event);
 
-    // Live autocomplete trigger after typing identifier characters (or Backspace while popup is open)
+    // Live autocomplete trigger after typing identifier characters, '.' (for enum members), or Backspace while popup is open
     if (!m_autoCompleteEnabled || !m_completionPopup) {
         return;
     }
     const bool wasVisible = m_completionPopup->isVisible();
     const bool isBackspace = (event->key() == Qt::Key_Backspace);
+    const bool isDot = (m_language == CodeLanguage::Gml && event->text() == QStringLiteral("."));
     const bool isIdentChar = !event->text().isEmpty() &&
                              (event->text().back().isLetterOrNumber() || event->text().back() == QLatin1Char('_'));
-    if (!isIdentChar && !(isBackspace && wasVisible)) {
+    if (!isIdentChar && !isDot && !(isBackspace && wasVisible)) {
         if (wasVisible) m_completionPopup->hide();
         return;
     }

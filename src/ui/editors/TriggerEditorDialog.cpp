@@ -207,7 +207,7 @@ void TriggerEditorDialog::onSelectionChanged(int row) {
     if (const auto* t = m_working.atSlot(m_rowToSlot[row])) {
         m_updating = true;
         m_nameEdit->setText(t->name);
-        m_conditionEdit->setPlainText(t->condition);
+        m_conditionEdit->setPlainText(stripSingleTrailingNewline(t->condition));
         m_constNameEdit->setText(t->constantName);
         m_momentBegin->setChecked(t->momentKind == 1);
         m_momentMiddle->setChecked(t->momentKind == 0);
@@ -286,7 +286,7 @@ void TriggerEditorDialog::onOpenCodeEditor() {
     QString who;
     if (CodeActionEditorForm::editModal(tr("Trigger Condition: %1").arg(m_nameEdit->text()),
                                         code, who, false, &m_project, m_settings, this)) {
-        m_conditionEdit->setPlainText(code);
+        m_conditionEdit->setPlainText(stripSingleTrailingNewline(code));
     }
 }
 

@@ -8,12 +8,39 @@
 namespace gmide {
 
 // ============================================================================
+// Editor trailing-newline normalization (Delphi TSynEdit <-> Qt QPlainTextEdit)
+// ============================================================================
+QString stripSingleTrailingNewline(const QString& text, bool* strippedOut) {
+    if (text.endsWith(QStringLiteral("\r\n"))) {
+        if (strippedOut) *strippedOut = true;
+        return text.left(text.size() - 2);
+    }
+    if (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r'))) {
+        if (strippedOut) *strippedOut = true;
+        return text.left(text.size() - 1);
+    }
+    if (strippedOut) *strippedOut = false;
+    return text;
+}
+
+QString restoreSingleTrailingNewline(const QString& text, bool preferTrailingNewline) {
+    if (text.isEmpty()) {
+        return text;
+    }
+    if (preferTrailingNewline || text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r'))) {
+        return text + QLatin1Char('\n');
+    }
+    return text;
+}
+
+// ============================================================================
 // Multi-script (#define) splitting & composition (exact GMS 1.4 .gml format)
 // ============================================================================
 QVector<ScriptTabSection> splitScriptDefineTabs(const QString& primaryName, const QString& rawCode) {
     QString norm = rawCode;
     norm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     norm.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    norm = stripSingleTrailingNewline(norm);
 
     const QStringList lines = norm.split(QLatin1Char('\n'));
     bool hasDefine = false;
@@ -66,12 +93,12 @@ QVector<ScriptTabSection> splitScriptDefineTabs(const QString& primaryName, cons
     return out;
 }
 
-QString composeScriptDefineTabs(const QVector<ScriptTabSection>& tabs) {
+QString composeScriptDefineTabs(const QVector<ScriptTabSection>& tabs, bool preferTrailingNewline) {
     if (tabs.isEmpty()) {
         return {};
     }
     if (tabs.size() == 1) {
-        return tabs.first().code;
+        return restoreSingleTrailingNewline(tabs.first().code, preferTrailingNewline);
     }
     QString out;
     for (int i = 0; i < tabs.size(); ++i) {
@@ -80,7 +107,7 @@ QString composeScriptDefineTabs(const QVector<ScriptTabSection>& tabs) {
         }
         out += QStringLiteral("#define ") + tabs[i].name + QLatin1Char('\n') + tabs[i].code;
     }
-    return out;
+    return restoreSingleTrailingNewline(out, preferTrailingNewline);
 }
 
 // ============================================================================

@@ -120,8 +120,12 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
                                   : CodeLanguage::ShaderGlsl;
     m_vertexEditor->configure(settings, ProjectDialect::GMS14, lang, project);
     m_fragmentEditor->configure(settings, ProjectDialect::GMS14, lang, project);
-    m_vertexEditor->setPlainText(shader.vertexCode);
-    m_fragmentEditor->setPlainText(shader.fragmentCode);
+    bool vertexHadNl = false;
+    bool fragHadNl = false;
+    m_vertexEditor->setPlainText(stripSingleTrailingNewline(shader.vertexCode, &vertexHadNl));
+    m_fragmentEditor->setPlainText(stripSingleTrailingNewline(shader.fragmentCode, &fragHadNl));
+    m_vertexPreserveTrailingNl = vertexHadNl || shader.vertexCode.isEmpty();
+    m_fragmentPreserveTrailingNl = fragHadNl || shader.fragmentCode.isEmpty();
 
     m_editorStack->addWidget(m_vertexEditor);
     m_editorStack->addWidget(m_fragmentEditor);
@@ -273,8 +277,8 @@ bool ShaderEditorForm::validateAndCommit() {
     }
     m_working.name = newName;
     m_working.type = m_typeCombo->currentData().toString();
-    m_working.vertexCode = m_vertexEditor->toPlainText();
-    m_working.fragmentCode = m_fragmentEditor->toPlainText();
+    m_working.vertexCode = restoreSingleTrailingNewline(m_vertexEditor->toPlainText(), m_vertexPreserveTrailingNl);
+    m_working.fragmentCode = restoreSingleTrailingNewline(m_fragmentEditor->toPlainText(), m_fragmentPreserveTrailingNl);
     const QString prevName = m_originalName;
     emit shaderCommitted(prevName, m_working);
     m_originalName = newName;
@@ -293,8 +297,8 @@ void ShaderEditorForm::applyLiveEditsTo(Project& snapshot) const {
         ShaderResource live = m_working;
         live.name = targetName;
         live.type = m_typeCombo->currentData().toString();
-        live.vertexCode = m_vertexEditor->toPlainText();
-        live.fragmentCode = m_fragmentEditor->toPlainText();
+        live.vertexCode = restoreSingleTrailingNewline(m_vertexEditor->toPlainText(), m_vertexPreserveTrailingNl);
+        live.fragmentCode = restoreSingleTrailingNewline(m_fragmentEditor->toPlainText(), m_fragmentPreserveTrailingNl);
         *dst = std::move(live);
     }
 }
@@ -306,20 +310,32 @@ void ShaderEditorForm::onLoadFromFile() {
     if (path.isEmpty()) return;
     QFile f(path);
     if (f.open(QIODevice::ReadOnly)) {
-        currentEditor()->setPlainText(QString::fromUtf8(f.readAll()));
+        const QString raw = QString::fromUtf8(f.readAll());
+        bool hadNl = false;
+        currentEditor()->setPlainText(stripSingleTrailingNewline(raw, &hadNl));
+        const bool preserve = hadNl || raw.isEmpty();
+        if (m_tabBar && m_tabBar->currentIndex() == 1) {
+            m_fragmentPreserveTrailingNl = preserve;
+        } else {
+            m_vertexPreserveTrailingNl = preserve;
+        }
         setDirty(true);
     }
 }
 
 void ShaderEditorForm::onSaveToFile() {
-    const QString ext = (m_tabBar && m_tabBar->currentIndex() == 1) ? QStringLiteral(".fsh") : QStringLiteral(".vsh");
+    const bool isFrag = (m_tabBar && m_tabBar->currentIndex() == 1);
+    const QString ext = isFrag ? QStringLiteral(".fsh") : QStringLiteral(".vsh");
     const QString path = QFileDialog::getSaveFileName(
         this, tr("Save Shader Source"), m_nameEdit->text().trimmed() + ext,
         tr("Shader Files (*.vsh *.fsh *.glsl *.hlsl);;All Files (*)"));
     if (path.isEmpty()) return;
     QFile f(path);
     if (f.open(QIODevice::WriteOnly)) {
-        f.write(currentEditor()->toPlainText().toUtf8());
+        const QString out = restoreSingleTrailingNewline(
+            currentEditor()->toPlainText(),
+            isFrag ? m_fragmentPreserveTrailingNl : m_vertexPreserveTrailingNl);
+        f.write(out.toUtf8());
     }
 }
 

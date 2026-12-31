@@ -52,6 +52,8 @@ private:
     ShaderResource m_working;
     const Project* m_project = nullptr;
     AppSettings m_settings;
+    bool m_vertexPreserveTrailingNl = true;
+    bool m_fragmentPreserveTrailingNl = true;
 
     QToolBar* m_toolBar = nullptr;
     QLineEdit* m_nameEdit = nullptr;

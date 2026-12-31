@@ -333,11 +333,17 @@ struct ScriptTabSection {
     QString code;
 };
 
+// Delphi TSynEdit / TStringList stores a single trailing line break as the terminator of the
+// final line rather than an additional empty line, while Qt QPlainTextEdit treats every '\n'
+// as starting a new block. Use these helpers when loading/saving code buffers in editors.
+QString stripSingleTrailingNewline(const QString& text, bool* strippedOut = nullptr);
+QString restoreSingleTrailingNewline(const QString& text, bool preferTrailingNewline = true);
+
 // Splits a GMS 1.4 `.gml` script (with optional `#define <name>` sections) into ordered tabs.
 QVector<ScriptTabSection> splitScriptDefineTabs(const QString& primaryName, const QString& rawCode);
 
 // Composes ordered script tabs back into a single `.gml` string (plain for 1 tab, `#define` blocks for 2+).
-QString composeScriptDefineTabs(const QVector<ScriptTabSection>& tabs);
+QString composeScriptDefineTabs(const QVector<ScriptTabSection>& tabs, bool preferTrailingNewline = true);
 
 struct ScriptResource {
     QString name;
@@ -510,7 +516,7 @@ struct RoomMakerSettings {
     bool showForegrounds = true;
     bool showViews = false;
     bool deleteUnderlyingObjects = false;
-    bool deleteUnderlyingTiles = false;
+    bool deleteUnderlyingTiles = true;
     int currentTab = 0;
     int scrollX = 0;
     int scrollY = 0;

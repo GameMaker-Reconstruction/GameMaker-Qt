@@ -26,11 +26,15 @@ public:
 private:
     void setRangeValues(int first, int last);
     void rebuildPreviewFromRange();
-    void collectCharactersIntoRanges(const QString& text);
+    void populateTextWithUniqueChars(const QString& text);
+    static QVector<FontRange> rangesFromText(const QString& text);
 
     const Project* m_project = nullptr;
     QVector<FontRange> m_ranges;
     bool m_syncing = false;
+    bool m_useNumericRange = false;
+    int m_numericFirst = 0;
+    int m_numericLast = 0;
 
     QLineEdit* m_firstEdit = nullptr;
     QLineEdit* m_lastEdit = nullptr;

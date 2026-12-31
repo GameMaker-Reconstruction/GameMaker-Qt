@@ -3,6 +3,7 @@
 #include "compiler/frontend/GmlParser.h"
 #include "core/Gm8ExtensionManager.h"
 #include "skin/SkinManager.h"
+#include "skin/VclWindowFrame.h"
 #include "ui/code/GmlDictionary.h"
 #include "ui/editors/DnDActionWidgets.h"
 
@@ -13,17 +14,21 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFontMetrics>
+#include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPainter>
+#include <QPushButton>
 #include <QSet>
 #include <QStatusBar>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace gmide {
 
@@ -477,6 +482,64 @@ QVector<ScriptErrorIssue> runCheckAllScripts(const Project& project) {
                 symbols.macros[c.toStdString()] = "0";
             }
         }
+    }
+
+    // Register project resource names so enum member validation never shadows resource identifiers
+    auto regRes = [&](const QStringList& names) {
+        for (const QString& n : names) {
+            if (!n.isEmpty()) symbols.resources[n.toStdString()] = 0;
+        }
+    };
+    regRes(project.sprites.activeNames());
+    regRes(project.sounds.activeNames());
+    regRes(project.backgrounds.activeNames());
+    regRes(project.paths.activeNames());
+    regRes(project.shaders.activeNames());
+    regRes(project.fonts.activeNames());
+    regRes(project.timelines.activeNames());
+    regRes(project.objects.activeNames());
+    regRes(project.rooms.activeNames());
+
+    // Pre-scan all project sources for globalvar & enum declarations before checking scripts
+    {
+        compiler::GmlGlobalPrescanner prescanner;
+        auto scanCode = [&](const QString& code) {
+            if (code.isEmpty()) return;
+            const QByteArray u = code.toUtf8();
+            prescanner.scanSource(std::string_view(u.constData(), static_cast<size_t>(u.size())), symbols);
+        };
+        for (int i = 0; i < project.scripts.slotCount(); ++i) {
+            if (const auto* sc = project.scripts.atSlot(i)) scanCode(sc->code);
+        }
+        for (int i = 0; i < project.objects.slotCount(); ++i) {
+            if (const auto* obj = project.objects.atSlot(i)) {
+                for (const auto& ev : obj->events) {
+                    for (const auto& act : ev.actions) {
+                        if ((act.kind == 7 || (act.libId == 1 && act.id == 603)) && !act.arguments.isEmpty()) {
+                            scanCode(act.arguments.first().value);
+                        }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < project.timelines.slotCount(); ++i) {
+            if (const auto* tl = project.timelines.atSlot(i)) {
+                for (const auto& mom : tl->moments) {
+                    for (const auto& act : mom.actions) {
+                        if ((act.kind == 7 || (act.libId == 1 && act.id == 603)) && !act.arguments.isEmpty()) {
+                            scanCode(act.arguments.first().value);
+                        }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < project.rooms.slotCount(); ++i) {
+            if (const auto* rm = project.rooms.atSlot(i)) {
+                scanCode(rm->creationCode);
+                for (const auto& inst : rm->instances) scanCode(inst.creationCode);
+            }
+        }
+        prescanner.resolveEnums(symbols);
     }
 
     auto parseAndCollect = [&](const QString& unitLabel,
@@ -1003,6 +1066,430 @@ void ScriptCheckWindow::onRefreshReport() {
     m_issues = m_refreshProvider();
     populateTable();
     m_statusLabel->setText(tr("Click on a line to open the script"));
+}
+
+// ============================================================================
+// Builders for GMS 1.4 Scripts -> Show Built-in Variables / Functions /
+// Extension Functions / Constants / Resource Names
+// ============================================================================
+QVector<SymbolInfoRow> buildBuiltInVariablesInfo(ProjectDialect dialect) {
+    auto& dict = GmlDictionary::instance();
+    dict.ensureLoaded();
+
+    QStringList globals;
+    QStringList instances;
+    const auto& vars = dict.builtInVariables(dialect);
+    for (const QString& v : vars) {
+        if (v.isEmpty()) continue;
+        if (isLikelyGlobalBuiltinVar(v)) {
+            globals.append(v);
+        } else {
+            instances.append(v);
+        }
+    }
+    std::sort(globals.begin(), globals.end());
+    std::sort(instances.begin(), instances.end());
+
+    QVector<SymbolInfoRow> rows;
+    rows.reserve(globals.size() + instances.size());
+    const QColor globalRed(0x80, 0x00, 0x00);
+    const QColor instBlue(0x00, 0x00, 0x80);
+    for (const QString& g : globals) {
+        rows.append({QStringLiteral("global:  %1").arg(g), globalRed});
+    }
+    for (const QString& inst : instances) {
+        rows.append({QStringLiteral("instance:  %1").arg(inst), instBlue});
+    }
+    return rows;
+}
+
+QVector<SymbolInfoRow> buildBuiltInFunctionsInfo(ProjectDialect dialect) {
+    auto& dict = GmlDictionary::instance();
+    dict.ensureLoaded();
+
+    QStringList funcs(dict.functions(dialect).begin(), dict.functions(dialect).end());
+    std::sort(funcs.begin(), funcs.end());
+
+    QVector<SymbolInfoRow> rows;
+    rows.reserve(funcs.size());
+    const QColor funcBlue(0x00, 0x00, 0x80);
+    for (const QString& fn : funcs) {
+        if (!fn.isEmpty()) {
+            rows.append({fn, funcBlue});
+        }
+    }
+    return rows;
+}
+
+QVector<SymbolInfoRow> buildExtensionSymbolsInfo(const Project& project) {
+    QSet<QString> funcSet;
+    QSet<QString> constSet;
+    for (const auto& ext : project.gmsExtensions) {
+        for (const auto& ef : ext.files) {
+            for (const auto& fn : ef.functions) {
+                if (!fn.name.trimmed().isEmpty()) funcSet.insert(fn.name.trimmed());
+            }
+            for (const auto& c : ef.constants) {
+                if (!c.name.trimmed().isEmpty()) constSet.insert(c.name.trimmed());
+            }
+        }
+    }
+    if (!project.gm8ExtensionPackages.isEmpty()) {
+        const Gm8ExtensionSymbols syms =
+            Gm8ExtensionManager::collectActiveSymbols(project.gm8ExtensionPackages, project.filePath);
+        for (const auto& fn : syms.functions) {
+            if (!fn.name.trimmed().isEmpty()) funcSet.insert(fn.name.trimmed());
+        }
+        for (const QString& c : syms.constants) {
+            if (!c.trimmed().isEmpty()) constSet.insert(c.trimmed());
+        }
+    }
+
+    QStringList funcs(funcSet.begin(), funcSet.end());
+    QStringList consts(constSet.begin(), constSet.end());
+    std::sort(funcs.begin(), funcs.end());
+    std::sort(consts.begin(), consts.end());
+
+    QVector<SymbolInfoRow> rows;
+    rows.reserve(funcs.size() + consts.size());
+    const QColor funcBlue(0x00, 0x00, 0x80);
+    const QColor constRed(0x80, 0x00, 0x00);
+    for (const QString& fn : funcs) rows.append({fn, funcBlue});
+    for (const QString& c : consts) rows.append({c, constRed});
+    return rows;
+}
+
+QVector<SymbolInfoRow> buildConstantsInfo(const Project& project) {
+    auto& dict = GmlDictionary::instance();
+    dict.ensureLoaded();
+
+    QSet<QString> all = dict.constants(project.dialect);
+    for (const auto& m : project.macros) {
+        if (!m.name.trimmed().isEmpty()) all.insert(m.name.trimmed());
+    }
+    for (const auto& cfg : project.gmsConfigs) {
+        if (cfg.name == project.activeConfigName) {
+            for (const auto& m : cfg.configMacros) {
+                if (!m.name.trimmed().isEmpty()) all.insert(m.name.trimmed());
+            }
+            break;
+        }
+    }
+    for (int i = 0; i < project.triggers.slotCount(); ++i) {
+        if (const auto* tr = project.triggers.atSlot(i)) {
+            if (!tr->constantName.trimmed().isEmpty()) all.insert(tr->constantName.trimmed());
+        }
+    }
+    for (const auto& ext : project.gmsExtensions) {
+        for (const auto& ef : ext.files) {
+            for (const auto& c : ef.constants) {
+                if (!c.name.trimmed().isEmpty()) all.insert(c.name.trimmed());
+            }
+        }
+    }
+    if (!project.gm8ExtensionPackages.isEmpty()) {
+        const Gm8ExtensionSymbols syms =
+            Gm8ExtensionManager::collectActiveSymbols(project.gm8ExtensionPackages, project.filePath);
+        for (const QString& c : syms.constants) {
+            if (!c.trimmed().isEmpty()) all.insert(c.trimmed());
+        }
+    }
+
+    QStringList sorted(all.begin(), all.end());
+    std::sort(sorted.begin(), sorted.end());
+
+    QVector<SymbolInfoRow> rows;
+    rows.reserve(sorted.size());
+    const QColor constRed(0x80, 0x00, 0x00);
+    for (const QString& name : sorted) {
+        if (!name.isEmpty()) rows.append({name, constRed});
+    }
+    return rows;
+}
+
+QVector<SymbolInfoRow> buildResourceNamesInfo(const Project& project) {
+    struct Entry {
+        QString sortKey;
+        QString displayText;
+        ResourceCategory category;
+        QString resourceName;
+        QString subScriptName;
+    };
+    QVector<Entry> entries;
+    auto addList = [&](ResourceCategory cat, const QStringList& names, const QString& kindStr) {
+        for (const QString& n : names) {
+            if (n.isEmpty()) continue;
+            entries.append({n, QStringLiteral("%1: %2").arg(n, kindStr), cat, n, QString()});
+        }
+    };
+    addList(ResourceCategory::Sprites, project.sprites.activeNames(), QStringLiteral("sprite"));
+    addList(ResourceCategory::Sounds, project.sounds.activeNames(), QStringLiteral("sound"));
+    addList(ResourceCategory::Backgrounds, project.backgrounds.activeNames(), QStringLiteral("background"));
+    addList(ResourceCategory::Paths, project.paths.activeNames(), QStringLiteral("path"));
+    for (int i = 0; i < project.scripts.slotCount(); ++i) {
+        const auto* sc = project.scripts.atSlot(i);
+        if (!sc || sc->name.isEmpty()) continue;
+        if (project.dialect == ProjectDialect::GMS14 && sc->code.contains(QStringLiteral("#define"))) {
+            const auto tabs = splitScriptDefineTabs(sc->name, sc->code);
+            for (const auto& t : tabs) {
+                if (t.name.isEmpty()) continue;
+                entries.append({t.name, QStringLiteral("%1: script").arg(t.name),
+                                ResourceCategory::Scripts, sc->name, t.name});
+            }
+        } else {
+            entries.append({sc->name, QStringLiteral("%1: script").arg(sc->name),
+                            ResourceCategory::Scripts, sc->name, QString()});
+        }
+    }
+    addList(ResourceCategory::Shaders, project.shaders.activeNames(), QStringLiteral("shader"));
+    addList(ResourceCategory::Fonts, project.fonts.activeNames(), QStringLiteral("font"));
+    addList(ResourceCategory::Timelines, project.timelines.activeNames(), QStringLiteral("time line"));
+    addList(ResourceCategory::Objects, project.objects.activeNames(), QStringLiteral("object"));
+    addList(ResourceCategory::Rooms, project.rooms.activeNames(), QStringLiteral("room"));
+    addList(ResourceCategory::Triggers, project.triggers.activeNames(), QStringLiteral("trigger"));
+
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        if (a.sortKey != b.sortKey) return a.sortKey < b.sortKey;
+        return a.displayText < b.displayText;
+    });
+
+    QVector<SymbolInfoRow> rows;
+    rows.reserve(entries.size());
+    const QColor resPurple(0x80, 0x00, 0x80);
+    for (const auto& e : entries) {
+        rows.append({e.displayText, resPurple, true, e.category, e.resourceName, e.subScriptName});
+    }
+    return rows;
+}
+
+// ============================================================================
+// SymbolInfoListWindow (1:1 GMS 1.4 TScriptInfoForm)
+// ============================================================================
+SymbolInfoListWindow::SymbolInfoListWindow(const QString& resourceKey,
+                                           const QString& windowTitle,
+                                           const QString& columnHeader,
+                                           const QString& defaultStatusText,
+                                           const QString& emptyPlaceholder,
+                                           const QString& defaultSaveFileName,
+                                           const QVector<SymbolInfoRow>& initialRows,
+                                           RefreshProvider refreshProvider,
+                                           QWidget* parent)
+    : ResourceEditorWindow(resourceKey, parent),
+      m_windowTitle(windowTitle),
+      m_columnHeader(columnHeader),
+      m_defaultStatusText(defaultStatusText),
+      m_emptyPlaceholder(emptyPlaceholder),
+      m_defaultSaveFileName(defaultSaveFileName),
+      m_rows(initialRows),
+      m_refreshProvider(std::move(refreshProvider)) {
+    setSkipClosePrompt(true);
+    setWindowTitle(m_windowTitle);
+    resize(780, 460);
+
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    auto& skin = SkinManager::instance();
+
+    m_toolBar = new QToolBar(this);
+    m_toolBar->setMovable(false);
+    m_toolBar->setIconSize(QSize(16, 16));
+    m_toolBar->setFixedHeight(28);
+
+    QAction* actOk = m_toolBar->addAction(skin.toolbarIcon(18), tr("Close"));
+    actOk->setToolTip(tr("Close the form"));
+    connect(actOk, &QAction::triggered, this, &QWidget::close);
+    m_toolBar->addSeparator();
+
+    QAction* actSave = m_toolBar->addAction(skin.toolbarIcon(2), tr("Save"));
+    actSave->setToolTip(tr("Save the information to a file"));
+    connect(actSave, &QAction::triggered, this, &SymbolInfoListWindow::onSaveReport);
+    m_toolBar->addSeparator();
+
+    QAction* actPrint = m_toolBar->addAction(skin.toolbarIcon(3), tr("Print"));
+    actPrint->setToolTip(tr("Print the information"));
+    connect(actPrint, &QAction::triggered, this, &SymbolInfoListWindow::onPrintReport);
+    m_toolBar->addSeparator();
+
+    QAction* actRefresh = m_toolBar->addAction(skin.toolbarIcon(84), tr("Refresh"));
+    actRefresh->setToolTip(tr("Refresh the Information"));
+    connect(actRefresh, &QAction::triggered, this, &SymbolInfoListWindow::onRefreshReport);
+
+    root->addWidget(m_toolBar, 0);
+
+    auto* table = new InfoReportTable(this);
+    table->onActivateRow = [this](int row) { activateRow(row); };
+    m_table = table;
+    configureInfoTableCommon(m_table, m_columnHeader);
+    root->addWidget(m_table, 1);
+
+    m_statusBar = new QStatusBar(this);
+    m_statusBar->setSizeGripEnabled(true);
+    m_statusBar->setFixedHeight(20);
+    m_statusLabel = new QLabel(m_defaultStatusText, m_statusBar);
+    m_statusBar->addWidget(m_statusLabel, 1);
+    root->addWidget(m_statusBar, 0);
+
+    if (!m_defaultStatusText.isEmpty()) {
+        connect(m_table, &QTableWidget::cellClicked, this, [this](int row, int) {
+            activateRow(row);
+        });
+    } else {
+        connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+            activateRow(row);
+        });
+    }
+
+    connect(&SkinManager::instance(), &SkinManager::skinChanged, this,
+            [this, actOk, actSave, actPrint, actRefresh]() {
+                auto& s = SkinManager::instance();
+                actOk->setIcon(s.toolbarIcon(18));
+                actSave->setIcon(s.toolbarIcon(2));
+                actPrint->setIcon(s.toolbarIcon(3));
+                actRefresh->setIcon(s.toolbarIcon(84));
+                applyGridStyle();
+            });
+
+    applyGridStyle();
+    populateTable();
+    setDirty(false);
+}
+
+void SymbolInfoListWindow::setRows(const QVector<SymbolInfoRow>& rows) {
+    m_rows = rows;
+    populateTable();
+}
+
+void SymbolInfoListWindow::applyGridStyle() {
+    m_table->setStyleSheet(buildInfoGridStylesheet());
+}
+
+void SymbolInfoListWindow::populateTable() {
+    m_table->setUpdatesEnabled(false);
+    m_table->clearContents();
+
+    QStringList displayTexts;
+    if (m_rows.isEmpty()) {
+        m_table->setRowCount(2);
+        const QString cleanText = m_emptyPlaceholder.isEmpty() ? tr("<None>") : m_emptyPlaceholder;
+        auto* item = new QTableWidgetItem(cleanText);
+        item->setForeground(QColor(0x00, 0x80, 0x00));
+        m_table->setItem(0, 0, item);
+        auto* blank = new QTableWidgetItem();
+        blank->setFlags(Qt::ItemIsEnabled);
+        m_table->setItem(1, 0, blank);
+        m_table->setCurrentCell(0, 0);
+        displayTexts.append(cleanText);
+    } else {
+        m_table->setRowCount(m_rows.size());
+        displayTexts.reserve(m_rows.size());
+        for (int r = 0; r < m_rows.size(); ++r) {
+            auto* item = new QTableWidgetItem(m_rows[r].text);
+            item->setForeground(m_rows[r].color);
+            item->setToolTip(m_rows[r].text);
+            m_table->setItem(r, 0, item);
+            displayTexts.append(m_rows[r].text);
+        }
+        m_table->setCurrentCell(0, 0);
+    }
+
+    fitSingleColumnWidth(m_table, m_columnHeader, displayTexts);
+    m_table->setUpdatesEnabled(true);
+}
+
+void SymbolInfoListWindow::activateRow(int row) {
+    if (row < 0 || row >= m_rows.size()) return;
+    const auto& r = m_rows[row];
+    if (r.hasResourceTarget) {
+        emit resourceActivated(r.category, r.resourceName, r.subScriptName);
+    }
+}
+
+void SymbolInfoListWindow::onSaveReport() {
+    QStringList lines;
+    if (m_rows.isEmpty()) {
+        lines.append(m_emptyPlaceholder.isEmpty() ? tr("<None>") : m_emptyPlaceholder);
+    } else {
+        lines.reserve(m_rows.size());
+        for (const auto& r : m_rows) lines.append(r.text);
+    }
+    saveLinesToFile(this, tr("Save Information"), m_defaultSaveFileName,
+                    m_windowTitle, lines, m_rows.isEmpty());
+}
+
+void SymbolInfoListWindow::onPrintReport() {
+    QString out = m_windowTitle + QLatin1Char('\n');
+    if (m_rows.isEmpty()) {
+        out += (m_emptyPlaceholder.isEmpty() ? tr("<None>") : m_emptyPlaceholder) + QLatin1Char('\n');
+    } else {
+        for (const auto& r : m_rows) out += r.text + QLatin1Char('\n');
+    }
+    if (auto* cb = QApplication::clipboard()) {
+        cb->setText(out);
+    }
+    m_statusLabel->setText(tr("Copied results to clipboard"));
+}
+
+void SymbolInfoListWindow::onRefreshReport() {
+    if (!m_refreshProvider) return;
+    m_rows = m_refreshProvider();
+    populateTable();
+    m_statusLabel->setText(m_defaultStatusText);
+}
+
+// ============================================================================
+// FindResourceDialog ("Finding a Resource", 1:1 GMS 1.4 InputQuery dialog)
+// ============================================================================
+bool FindResourceDialog::askResourceName(QWidget* parent, QString& outName) {
+    VclDialog dlg(parent, VclTitleBar::CloseButton, false);
+    dlg.setWindowTitle(QObject::tr("Finding a Resource"));
+
+    QWidget* body = dlg.contentWidget();
+    auto* lay = new QVBoxLayout(body);
+    lay->setContentsMargins(12, 10, 12, 12);
+    lay->setSpacing(6);
+
+    auto* lbl = new QLabel(QObject::tr("Resource name:"), body);
+    lay->addWidget(lbl);
+
+    auto* edit = new QLineEdit(outName, body);
+    edit->setFixedHeight(21);
+    edit->setStyleSheet(QStringLiteral(
+        "QLineEdit { background-color: #FFFFFF; color: #000000; border: 1px solid #808080; padding: 1px 3px; }"));
+    edit->selectAll();
+    lay->addWidget(edit);
+
+    lay->addSpacing(8);
+
+    auto* btnRow = new QHBoxLayout();
+    btnRow->setContentsMargins(0, 0, 0, 0);
+    btnRow->setSpacing(8);
+    btnRow->addStretch(1);
+
+    auto* btnOk = new QPushButton(QObject::tr("OK"), body);
+    btnOk->setFixedSize(75, 23);
+    btnOk->setDefault(true);
+
+    auto* btnCancel = new QPushButton(QObject::tr("Cancel"), body);
+    btnCancel->setFixedSize(75, 23);
+
+    btnRow->addWidget(btnOk);
+    btnRow->addWidget(btnCancel);
+    btnRow->addStretch(1);
+    lay->addLayout(btnRow);
+
+    QObject::connect(btnOk, &QPushButton::clicked, &dlg, &QDialog::accept);
+    QObject::connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    QObject::connect(edit, &QLineEdit::returnPressed, &dlg, &QDialog::accept);
+
+    dlg.setFixedSize(268, 128);
+    edit->setFocus();
+    if (dlg.exec() != QDialog::Accepted) {
+        return false;
+    }
+    outName = edit->text().trimmed();
+    return true;
 }
 
 } // namespace gmide

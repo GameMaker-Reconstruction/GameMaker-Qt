@@ -323,12 +323,15 @@ void ScriptEditorForm::rebuildTabsFromCode(const QString& primaryName, const QSt
     }
     m_tabs.clear();
 
+    bool hadTrailingNl = false;
     QVector<ScriptTabSection> sections;
     if (m_isGms) {
+        (void)stripSingleTrailingNewline(rawCode, &hadTrailingNl);
         sections = splitScriptDefineTabs(primaryName, rawCode);
     } else {
-        sections.append({primaryName, rawCode});
+        sections.append({primaryName, stripSingleTrailingNewline(rawCode, &hadTrailingNl)});
     }
+    m_preserveTrailingNewline = hadTrailingNl || rawCode.isEmpty();
 
     for (const auto& sec : sections) {
         CodeEditorWidget* ed = createTabEditor(sec.code);
@@ -409,7 +412,7 @@ QString ScriptEditorForm::composeCombinedCode() const {
     for (const auto& t : m_tabs) {
         sections.append({t.name.trimmed(), t.editor ? t.editor->toPlainText() : QString()});
     }
-    return composeScriptDefineTabs(sections);
+    return composeScriptDefineTabs(sections, m_preserveTrailingNewline);
 }
 
 bool ScriptEditorForm::tabNameUsedLocally(const QString& name, int ignoreIdx) const {
@@ -623,7 +626,11 @@ void ScriptEditorForm::onLoadFromFile() {
     if (m_isGms && m_tabs.size() == 1 && content.contains(QStringLiteral("#define"))) {
         rebuildTabsFromCode(m_tabs[0].name.trimmed().isEmpty() ? m_originalName : m_tabs[0].name.trimmed(), content);
     } else if (auto* ed = currentEditor()) {
-        ed->setPlainText(content);
+        bool hadTrailingNl = false;
+        ed->setPlainText(stripSingleTrailingNewline(content, &hadTrailingNl));
+        if (m_tabs.size() == 1) {
+            m_preserveTrailingNewline = hadTrailingNl || content.isEmpty();
+        }
     }
     setDirty(true);
 }
@@ -726,7 +733,9 @@ void ScriptEditorForm::onProjectResourceRenamed(ResourceCategory cat,
 }
 
 void ScriptEditorForm::onProjectResourceUpdated(ResourceCategory cat, const QString&) {
-    if (cat == ResourceCategory::Extensions || cat == ResourceCategory::Macros || cat == ResourceCategory::Scripts) {
+    if (cat == ResourceCategory::Extensions || cat == ResourceCategory::Macros ||
+        cat == ResourceCategory::Scripts || cat == ResourceCategory::Objects ||
+        cat == ResourceCategory::Timelines || cat == ResourceCategory::Rooms) {
         for (const auto& tab : m_tabs) {
             if (tab.editor) tab.editor->refreshProjectSymbols();
         }

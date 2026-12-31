@@ -80,6 +80,13 @@ private slots:
     void onEditMacros();
     void onManageIncludedFiles();
     void onManageConfigurations();
+    void onFindResource();
+    void onShowBuiltInVariables();
+    void onShowBuiltInFunctions();
+    void onShowExtensionFunctions();
+    void onShowConstants();
+    void onShowResourceNames();
+    void onClearAllBookmarks();
     void onCheckResourceNames();
     void onCheckAllScripts();
     void onSearchInScripts();

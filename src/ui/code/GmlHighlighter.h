@@ -4,7 +4,9 @@
 #include "core/ProjectModel.h"
 #include "skin/ColPalette.h"
 
+#include <QHash>
 #include <QSet>
+#include <QStringList>
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
 
@@ -28,12 +30,15 @@ public:
     void setDialect(ProjectDialect dialect);
     void setPalette(const ColPalette& palette, bool boldKeywords, bool enableColorCoding);
     void setProjectSymbols(const Project* project);
+    void setDocumentEnums(const QHash<QString, QStringList>& enums);
 
 protected:
     void highlightBlock(const QString& text) override;
 
 private:
     void rebuildFormats();
+    bool isKnownEnum(const QString& name) const;
+    bool isKnownEnumMember(const QString& enumName, const QString& memberName) const;
 
     CodeLanguage m_language = CodeLanguage::Gml;
     ProjectDialect m_dialect = ProjectDialect::GMS14;
@@ -45,6 +50,8 @@ private:
     QSet<QString> m_projectScripts;
     QSet<QString> m_projectMacros;
     QSet<QString> m_extensionFunctions;
+    QHash<QString, QSet<QString>> m_projectEnums;
+    QHash<QString, QSet<QString>> m_documentEnums;
 
     QTextCharFormat m_fmtNormal;
     QTextCharFormat m_fmtKeyword;

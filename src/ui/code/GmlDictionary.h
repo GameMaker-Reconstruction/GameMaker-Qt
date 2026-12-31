@@ -30,6 +30,7 @@ enum class CompletionKind {
     Variable,
     Constant,
     Macro,
+    Enum,
     Keyword,
     Resource
 };
@@ -69,6 +70,10 @@ public:
     QStringList shaderCompletionWords(const QString& shaderType) const;
     QVector<GmlCompletionItem> completionItems(ProjectDialect dialect, const Project* project = nullptr) const;
     QVector<GmlCompletionItem> shaderCompletionItems(const QString& shaderType) const;
+
+    // Extract `enum Name { Member1, Member2, ... }` declarations from GML source or entire Project
+    static void extractEnumsFromCode(const QString& code, QHash<QString, QStringList>& outEnums);
+    static QHash<QString, QStringList> collectProjectEnums(const Project* project);
 
     // Lightweight structural GML syntax checker (brackets, strings, block comments)
     static QVector<GmlSyntaxError> checkSyntax(const QString& code);

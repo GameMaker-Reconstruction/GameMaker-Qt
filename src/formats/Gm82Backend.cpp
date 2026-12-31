@@ -328,10 +328,7 @@ QVector<ActionData> parseYydActionsBody(const QString& body) {
             ++bodyStart;
         }
         const int nextStart = norm.indexOf(kYydActionMarker, bodyStart);
-        QString trailingBody = (nextStart < 0) ? norm.mid(bodyStart) : norm.mid(bodyStart, nextStart - bodyStart);
-        if (trailingBody.endsWith(QLatin1Char('\n'))) {
-            trailingBody.chop(1);
-        }
+        const QString trailingBody = (nextStart < 0) ? norm.mid(bodyStart) : norm.mid(bodyStart, nextStart - bodyStart);
 
         KvMap kv;
         for (const QString& line : headerBlock.split(QLatin1Char('\n'))) {
@@ -461,11 +458,13 @@ QString serializeYydActions(const QVector<ActionData>& actions) {
             out += QStringLiteral("applies_to=%1\r\n").arg(a.whoName.isEmpty() ? QStringLiteral("self") : a.whoName);
             out += QStringLiteral("*/\r\n");
             QString code = a.arguments.isEmpty() ? QString() : a.arguments.first().value;
-            code.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-            code.replace(QLatin1Char('\n'), QStringLiteral("\r\n"));
-            out += code;
-            if (!code.endsWith(QStringLiteral("\r\n"))) {
-                out += QStringLiteral("\r\n");
+            if (!code.isEmpty()) {
+                code.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+                code.replace(QLatin1Char('\n'), QStringLiteral("\r\n"));
+                out += code;
+                if (!code.endsWith(QStringLiteral("\r\n"))) {
+                    out += QStringLiteral("\r\n");
+                }
             }
             continue;
         }
@@ -513,16 +512,25 @@ QVector<QPair<QString, QString>> splitDefineSections(const QString& text) {
     QVector<QPair<QString, QString>> sections;
     QString norm = text;
     norm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    norm = stripSingleTrailingNewline(norm);
 
     const QStringList lines = norm.split(QLatin1Char('\n'));
     QString currentHeader;
     QStringList currentBody;
     bool inSection = false;
 
+    auto flushSection = [&]() {
+        QString body = currentBody.join(QLatin1Char('\n'));
+        if (!currentBody.isEmpty()) {
+            body += QLatin1Char('\n');
+        }
+        sections.append({currentHeader, std::move(body)});
+    };
+
     for (const QString& line : lines) {
         if (line.startsWith(QStringLiteral("#define "))) {
             if (inSection) {
-                sections.append({currentHeader, currentBody.join(QLatin1Char('\n'))});
+                flushSection();
             }
             currentHeader = line.mid(8).trimmed();
             currentBody.clear();
@@ -532,7 +540,7 @@ QVector<QPair<QString, QString>> splitDefineSections(const QString& text) {
         }
     }
     if (inSection) {
-        sections.append({currentHeader, currentBody.join(QLatin1Char('\n'))});
+        flushSection();
     }
     return sections;
 }

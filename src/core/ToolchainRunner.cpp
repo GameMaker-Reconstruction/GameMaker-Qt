@@ -84,6 +84,190 @@ void ensureExecutablePermissions(const QString& filePath) {
 #endif
 }
 
+void stripZoneIdentifier(const QString& filePath) {
+#ifdef Q_OS_WIN
+    if (filePath.isEmpty()) return;
+    const std::wstring adsPath = QDir::toNativeSeparators(filePath).toStdWString() + L":Zone.Identifier";
+    DeleteFileW(adsPath.c_str());
+#else
+    Q_UNUSED(filePath);
+#endif
+}
+
+bool stripPeAuthenticodeSignature(const QString& exePath) {
+    QFile f(exePath);
+    if (!f.open(QIODevice::ReadWrite)) return false;
+
+    const qint64 fileSize = f.size();
+    if (fileSize < 0x40) return false;
+
+    auto readU16At = [&](qint64 off, uint16_t& out) -> bool {
+        if (off < 0 || off + 2 > fileSize || !f.seek(off)) return false;
+        char b[2];
+        if (f.read(b, 2) != 2) return false;
+        out = qFromLittleEndian<uint16_t>(b);
+        return true;
+    };
+    auto readU32At = [&](qint64 off, uint32_t& out) -> bool {
+        if (off < 0 || off + 4 > fileSize || !f.seek(off)) return false;
+        char b[4];
+        if (f.read(b, 4) != 4) return false;
+        out = qFromLittleEndian<uint32_t>(b);
+        return true;
+    };
+
+    uint16_t mz = 0;
+    uint32_t peOff = 0;
+    if (!readU16At(0, mz) || mz != 0x5A4Du || !readU32At(0x3C, peOff)) return false;
+
+    uint32_t peSig = 0;
+    uint16_t numSections = 0;
+    uint16_t optHdrSize = 0;
+    uint16_t optMagic = 0;
+    if (!readU32At(peOff, peSig) || peSig != 0x00004550u) return false;
+    if (!readU16At(static_cast<qint64>(peOff) + 6, numSections)) return false;
+    if (!readU16At(static_cast<qint64>(peOff) + 20, optHdrSize)) return false;
+    if (!readU16At(static_cast<qint64>(peOff) + 24, optMagic)) return false;
+
+    qint64 numRvaOff = 0;
+    qint64 dataDirOff = 0;
+    if (optMagic == 0x010Bu) {        // PE32
+        numRvaOff = static_cast<qint64>(peOff) + 24 + 92;
+        dataDirOff = static_cast<qint64>(peOff) + 24 + 96;
+    } else if (optMagic == 0x020Bu) { // PE32+
+        numRvaOff = static_cast<qint64>(peOff) + 24 + 108;
+        dataDirOff = static_cast<qint64>(peOff) + 24 + 112;
+    } else {
+        return false;
+    }
+
+    uint32_t numRva = 0;
+    if (!readU32At(numRvaOff, numRva) || numRva <= 4) return false;
+
+    // IMAGE_DIRECTORY_ENTRY_SECURITY is DataDirectory[4] (file offset + size)
+    const qint64 secDirPos = dataDirOff + 4 * 8;
+    const qint64 optHdrEnd = static_cast<qint64>(peOff) + 24 + optHdrSize;
+    if (secDirPos + 8 > optHdrEnd) return false;
+
+    uint32_t certOffset = 0;
+    uint32_t certSize = 0;
+    if (!readU32At(secDirPos, certOffset) || !readU32At(secDirPos + 4, certSize)) return false;
+    if (certOffset == 0 && certSize == 0) return true;
+
+    // Compute highest raw end across all PE sections so we never truncate non-certificate data
+    uint64_t maxSectionEnd = static_cast<uint64_t>(optHdrEnd) + static_cast<uint64_t>(numSections) * 40ull;
+    for (uint16_t i = 0; i < numSections; ++i) {
+        const qint64 shOff = optHdrEnd + static_cast<qint64>(i) * 40;
+        uint32_t rawSize = 0;
+        uint32_t rawPtr = 0;
+        if (!readU32At(shOff + 16, rawSize) || !readU32At(shOff + 20, rawPtr)) return false;
+        if (rawSize > 0) {
+            const uint64_t end = static_cast<uint64_t>(rawPtr) + static_cast<uint64_t>(rawSize);
+            if (end > maxSectionEnd) maxSectionEnd = end;
+        }
+    }
+
+    // Zero DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY]
+    static const char kZero8[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    if (!f.seek(secDirPos) || f.write(kZero8, 8) != 8) return false;
+
+    // Truncate the trailing Authenticode certificate blob when it sits cleanly at EOF
+    if (certSize > 0 &&
+        static_cast<uint64_t>(certOffset) >= maxSectionEnd &&
+        static_cast<uint64_t>(certOffset) + static_cast<uint64_t>(certSize) == static_cast<uint64_t>(fileSize)) {
+        f.resize(static_cast<qint64>(certOffset));
+    }
+
+    f.flush();
+    return true;
+}
+
+bool updatePeCheckSum(const QString& exePath) {
+    QFile f(exePath);
+    if (!f.open(QIODevice::ReadWrite)) return false;
+
+    const qint64 fileSize = f.size();
+    if (fileSize < 0x40 || fileSize > 0xFFFFFFFFll) return false;
+
+    auto readU16At = [&](qint64 off, uint16_t& out) -> bool {
+        if (off < 0 || off + 2 > fileSize || !f.seek(off)) return false;
+        char b[2];
+        if (f.read(b, 2) != 2) return false;
+        out = qFromLittleEndian<uint16_t>(b);
+        return true;
+    };
+    auto readU32At = [&](qint64 off, uint32_t& out) -> bool {
+        if (off < 0 || off + 4 > fileSize || !f.seek(off)) return false;
+        char b[4];
+        if (f.read(b, 4) != 4) return false;
+        out = qFromLittleEndian<uint32_t>(b);
+        return true;
+    };
+
+    uint16_t mz = 0;
+    uint32_t peOff = 0;
+    if (!readU16At(0, mz) || mz != 0x5A4Du || !readU32At(0x3C, peOff)) return false;
+
+    uint32_t peSig = 0;
+    uint16_t optMagic = 0;
+    if (!readU32At(peOff, peSig) || peSig != 0x00004550u) return false;
+    if (!readU16At(static_cast<qint64>(peOff) + 24, optMagic)) return false;
+    if (optMagic != 0x010Bu && optMagic != 0x020Bu) return false;
+
+    // OptionalHeader.CheckSum is at offset +64 for both PE32 and PE32+
+    const qint64 checksumPos = static_cast<qint64>(peOff) + 24 + 64;
+    if (checksumPos + 4 > fileSize) return false;
+
+    static const char kZero4[4] = {0, 0, 0, 0};
+    if (!f.seek(checksumPos) || f.write(kZero4, 4) != 4) return false;
+    if (!f.seek(0)) return false;
+
+    uint32_t csum = 0;
+    bool hasPendingByte = false;
+    uint8_t pendingByte = 0;
+    std::vector<uint8_t> buf(65536);
+
+    qint64 remaining = fileSize;
+    while (remaining > 0) {
+        const qint64 want = std::min<qint64>(static_cast<qint64>(buf.size()), remaining);
+        const qint64 got = f.read(reinterpret_cast<char*>(buf.data()), want);
+        if (got <= 0) return false;
+        remaining -= got;
+
+        qint64 i = 0;
+        if (hasPendingByte) {
+            const uint32_t word = static_cast<uint32_t>(pendingByte) |
+                                  (static_cast<uint32_t>(buf[0]) << 8);
+            csum += word;
+            csum = (csum & 0xFFFFu) + (csum >> 16);
+            hasPendingByte = false;
+            i = 1;
+        }
+        for (; i + 1 < got; i += 2) {
+            const uint32_t word = static_cast<uint32_t>(buf[static_cast<size_t>(i)]) |
+                                  (static_cast<uint32_t>(buf[static_cast<size_t>(i + 1)]) << 8);
+            csum += word;
+            csum = (csum & 0xFFFFu) + (csum >> 16);
+        }
+        if (i < got) {
+            pendingByte = buf[static_cast<size_t>(i)];
+            hasPendingByte = true;
+        }
+    }
+    if (hasPendingByte) {
+        csum += static_cast<uint32_t>(pendingByte);
+        csum = (csum & 0xFFFFu) + (csum >> 16);
+    }
+    csum = (csum & 0xFFFFu) + (csum >> 16);
+    csum += static_cast<uint32_t>(fileSize);
+
+    char outBytes[4];
+    qToLittleEndian(csum, outBytes);
+    if (!f.seek(checksumPos) || f.write(outBytes, 4) != 4) return false;
+    f.flush();
+    return true;
+}
+
 struct GmsWindowsPackageMeta {
     QString iconPath;
     QString splashPath;
@@ -449,6 +633,12 @@ void patchPeIconAndVersionWin(const QString& exePath,
                               const QString& originalFilename) {
     if (!QFileInfo::exists(exePath)) return;
 
+    // Strip any Mark-of-the-Web ADS and pre-existing Authenticode signature BEFORE
+    // mutating PE resources so the output executable is a clean unsigned PE rather than
+    // a binary with a corrupted/tampered signature (HashMismatch).
+    stripZoneIdentifier(exePath);
+    stripPeAuthenticodeSignature(exePath);
+
     // Load replacement icon bytes (if configured and readable)
     QByteArray icoBytes;
     if (!meta.iconPath.isEmpty() && QFileInfo::exists(meta.iconPath)) {
@@ -577,6 +767,7 @@ void patchPeIconAndVersionWin(const QString& exePath,
     }
 
     EndUpdateResourceW(hUpd, ok ? FALSE : TRUE);
+    updatePeCheckSum(exePath);
 }
 
 QString toIExpressNativePath(const QString& path) {
@@ -669,7 +860,7 @@ bool buildIExpressSingleExe(const QString& stageDir,
     sed += QStringLiteral("SEDVersion=3\r\n");
     sed += QStringLiteral("[Options]\r\n");
     sed += QStringLiteral("PackagePurpose=InstallApp\r\n");
-    sed += QStringLiteral("ShowInstallProgramWindow=1\r\n");
+    sed += QStringLiteral("ShowInstallProgramWindow=0\r\n"); // 0 = Default (SW_SHOWNORMAL); 1 = Hidden (SW_HIDE)
     sed += QStringLiteral("HideExtractAnimation=1\r\n");
     sed += QStringLiteral("UseLongFileName=1\r\n");
     sed += QStringLiteral("InsideCompressed=0\r\n");
@@ -758,6 +949,7 @@ bool buildIExpressSingleExe(const QString& stageDir,
         if (errorOut) *errorOut = QStringLiteral("Failed to copy packaged executable to: %1").arg(finalDestPath);
         return false;
     }
+    stripZoneIdentifier(finalDestPath);
     return true;
 }
 #endif
@@ -1620,7 +1812,9 @@ void ToolchainRunner::packageGmsExecutable() {
         if (meta.useSplash && !meta.splashPath.isEmpty() && QFileInfo::exists(meta.splashPath)) {
             const QString splashDst = QDir(stageDir).filePath(QStringLiteral("splash.png"));
             if (QFile::exists(splashDst)) QFile::remove(splashDst);
-            QFile::copy(meta.splashPath, splashDst);
+            if (QFile::copy(meta.splashPath, splashDst)) {
+                stripZoneIdentifier(splashDst);
+            }
         }
 
         // Copy D3DX9_43.dll alongside Runner.exe when present
@@ -1632,7 +1826,9 @@ void ToolchainRunner::packageGmsExecutable() {
             }
             if (QFileInfo::exists(d3dxSrc)) {
                 const QString d3dxDst = QDir(stageDir).filePath(QStringLiteral("D3DX9_43.dll"));
-                if (!QFileInfo::exists(d3dxDst)) QFile::copy(d3dxSrc, d3dxDst);
+                if (!QFileInfo::exists(d3dxDst) && QFile::copy(d3dxSrc, d3dxDst)) {
+                    stripZoneIdentifier(d3dxDst);
+                }
             }
         }
 
@@ -1652,6 +1848,7 @@ void ToolchainRunner::packageGmsExecutable() {
                 finishSession(false, -1, msg);
                 return;
             }
+            stripZoneIdentifier(innerExePath);
 #ifdef Q_OS_WIN
             patchPeIconAndVersionWin(innerExePath, meta, gameName, innerExeName);
 #endif
@@ -1687,6 +1884,7 @@ void ToolchainRunner::packageGmsExecutable() {
                 finishSession(false, -1, zipErr);
                 return;
             }
+            stripZoneIdentifier(destPath);
             emit outputLine(tr("Created compressed Windows application archive: %1 (%2 bytes)")
                                 .arg(QDir::toNativeSeparators(destPath))
                                 .arg(QFileInfo(destPath).size()));
@@ -2039,6 +2237,7 @@ bool ToolchainRunner::copyDirectoryContents(const QString& srcDir, const QString
                 }
                 return false;
             }
+            stripZoneIdentifier(target);
         }
     }
     return true;

@@ -177,8 +177,15 @@ LexCtx lexContextAtPosition(const QTextDocument* doc,
     const int col = qBound(0, docPos - blk.position(), blk.text().size());
 
     LexCtx state = LexCtx::Code;
-    if (trustBlockState && blk.blockNumber() > 0 && blk.previous().userState() == 1) {
-        state = LexCtx::BlockComment;
+    if (trustBlockState && blk.blockNumber() > 0) {
+        const int prevState = blk.previous().userState();
+        if (prevState == 1 || (prevState > 0 && (prevState & GmlHighlighter::BlockStateCommentBit) != 0)) {
+            state = LexCtx::BlockComment;
+        } else if (prevState > 0 && (prevState & GmlHighlighter::BlockStateDoubleStringBit) != 0) {
+            state = LexCtx::DoubleString;
+        } else if (prevState > 0 && (prevState & GmlHighlighter::BlockStateSingleStringBit) != 0) {
+            state = LexCtx::SingleString;
+        }
     } else if (!trustBlockState && blk.blockNumber() > 0) {
         const QString prefix = doc->toPlainText().left(docPos);
         const auto map = buildLexMap(prefix, backslashEscapes, allowSingleQuotes);

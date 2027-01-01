@@ -24,6 +24,12 @@ enum class CodeLanguage {
 class GmlHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
 public:
+    // Shared block-state bitmask flags stored on QTextBlock::userState().
+    // Low nibble (0x0F): syntactic enum state; upper bits: multi-line lexical containers.
+    static constexpr int BlockStateCommentBit      = 0x10;
+    static constexpr int BlockStateDoubleStringBit = 0x20;
+    static constexpr int BlockStateSingleStringBit = 0x40;
+
     explicit GmlHighlighter(QTextDocument* doc);
 
     void setLanguage(CodeLanguage lang);

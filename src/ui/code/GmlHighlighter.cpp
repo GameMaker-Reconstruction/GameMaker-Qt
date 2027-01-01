@@ -163,15 +163,18 @@ void GmlHighlighter::highlightBlock(const QString& text) {
     // Block state encoding:
     //   Low nibble (0..5): syntactic enum state (Normal, EnumExpectName, EnumExpectBrace, EnumMember, EnumInit)
     //   Bit 4 (0x10): inside multi-line /* ... */ block comment (preserves underlying enum state on close)
+    //   Bit 5 (0x20): inside multi-line "..." GML string literal
+    //   Bit 6 (0x40): inside multi-line '...' GML string literal
     constexpr int kStateNormal = 0;
     constexpr int kStateEnumExpectName = 2;
     constexpr int kStateEnumExpectBrace = 3;
     constexpr int kStateEnumMember = 4;
     constexpr int kStateEnumInit = 5;
-    constexpr int kCommentBit = 0x10;
 
     const int prevRaw = previousBlockState();
-    bool inBlockComment = (prevRaw == 1) || ((prevRaw > 0) && ((prevRaw & kCommentBit) != 0));
+    bool inBlockComment = (prevRaw == 1) || ((prevRaw > 0) && ((prevRaw & BlockStateCommentBit) != 0));
+    bool inDoubleString = !isShader && (prevRaw > 0) && ((prevRaw & BlockStateDoubleStringBit) != 0);
+    bool inSingleString = !isShader && (prevRaw > 0) && ((prevRaw & BlockStateSingleStringBit) != 0);
     int enumState = (prevRaw > 1) ? (prevRaw & 0x0F) : kStateNormal;
     if (isShader) {
         enumState = kStateNormal;
@@ -181,12 +184,24 @@ void GmlHighlighter::highlightBlock(const QString& text) {
         const int endIdx = text.indexOf(QStringLiteral("*/"));
         if (endIdx < 0) {
             setFormat(0, len, m_fmtComment);
-            setCurrentBlockState(isShader ? 1 : (kCommentBit | enumState));
+            setCurrentBlockState(isShader ? 1 : (BlockStateCommentBit | enumState));
             return;
         }
         setFormat(0, endIdx + 2, m_fmtComment);
         i = endIdx + 2;
         inBlockComment = false;
+    } else if (inDoubleString || inSingleString) {
+        const QChar quote = inDoubleString ? QLatin1Char('"') : QLatin1Char('\'');
+        const int endIdx = text.indexOf(quote);
+        if (endIdx < 0) {
+            setFormat(0, len, m_fmtValue);
+            setCurrentBlockState((inDoubleString ? BlockStateDoubleStringBit : BlockStateSingleStringBit) | enumState);
+            return;
+        }
+        setFormat(0, endIdx + 1, m_fmtValue);
+        i = endIdx + 1;
+        inDoubleString = false;
+        inSingleString = false;
     }
 
     QString lastIdent;
@@ -212,7 +227,7 @@ void GmlHighlighter::highlightBlock(const QString& text) {
             const int endIdx = text.indexOf(QStringLiteral("*/"), i + 2);
             if (endIdx < 0) {
                 setFormat(i, len - i, m_fmtComment);
-                setCurrentBlockState(isShader ? 1 : (kCommentBit | enumState));
+                setCurrentBlockState(isShader ? 1 : (BlockStateCommentBit | enumState));
                 return;
             }
             setFormat(i, (endIdx + 2) - i, m_fmtComment);
@@ -229,7 +244,7 @@ void GmlHighlighter::highlightBlock(const QString& text) {
             i = j;
             continue;
         }
-        // String literal ("..." or '...')
+        // String literal ("..." or '...'; multi-line raw strings in GML)
         if (c == QLatin1Char('"') || (!isShader && c == QLatin1Char('\''))) {
             const QChar quote = c;
             int j = i + 1;
@@ -239,6 +254,14 @@ void GmlHighlighter::highlightBlock(const QString& text) {
                     continue;
                 }
                 ++j;
+            }
+            if (j >= len && !isShader) {
+                setFormat(i, len - i, m_fmtValue);
+                const int strBit = (quote == QLatin1Char('"'))
+                                       ? BlockStateDoubleStringBit
+                                       : BlockStateSingleStringBit;
+                setCurrentBlockState(strBit | enumState);
+                return;
             }
             if (j < len) ++j;
             setFormat(i, j - i, m_fmtValue);

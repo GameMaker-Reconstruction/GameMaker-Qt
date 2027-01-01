@@ -331,6 +331,38 @@ bool tileUnderliesPoint(const RoomTile& tile, const QPoint& pt) {
     return pointInHalfOpenRect(tileWorldRect(tile), QPointF(pt));
 }
 
+void drawRoomBackgroundLayer(QPainter& p,
+                             const Project* project,
+                             const RoomResource& room,
+                             const RoomBackground& layer) {
+    if (!layer.visible || layer.bgName.isEmpty() || !project) return;
+    const BackgroundResource* bg = project->backgrounds.findByName(layer.bgName);
+    if (!bg || bg->image.isNull()) return;
+    const int rw = qMax(1, room.width);
+    const int rh = qMax(1, room.height);
+    const QImage& img = bg->image;
+    if (layer.stretch) {
+        p.drawImage(QRect(0, 0, rw, rh), img);
+        return;
+    }
+    const int iw = img.width();
+    const int ih = img.height();
+    if (iw <= 0 || ih <= 0) return;
+
+    if (layer.tileH || layer.tileV) {
+        QBrush brush(img);
+        brush.setTransform(QTransform::fromTranslate(layer.x, layer.y));
+        const QRectF fillArea(layer.tileH ? 0.0 : double(layer.x),
+                              layer.tileV ? 0.0 : double(layer.y),
+                              layer.tileH ? double(rw) : double(iw),
+                              layer.tileV ? double(rh) : double(ih));
+        p.fillRect(fillArea, brush);
+        return;
+    }
+
+    p.drawImage(layer.x, layer.y, img);
+}
+
 } // namespace
 
 // ============================================================================
@@ -1114,53 +1146,103 @@ protected:
 
         p.save();
         p.setClipRect(r);
-        const QColor bgCol = m_owner->m_room.showBgColor ? bgrToQColor(m_owner->m_room.bgColor) : QColor(64, 64, 64);
-        p.fillRect(r, bgCol);
+        p.translate(r.topLeft());
+        p.scale(sx, sy);
 
-        // Draw visible backgrounds scaled to minimap
+        const QColor bgCol = m_owner->m_room.showBgColor ? bgrToQColor(m_owner->m_room.bgColor) : QColor(160, 160, 160);
+        p.fillRect(0, 0, rw, rh, bgCol);
+
+        // 1. Non-foreground backgrounds (matching RoomCanvas tiling & stretching)
         if (m_owner->m_showBackgrounds && m_owner->m_project) {
             for (int i = 0; i < 8; ++i) {
-                const auto& layer = m_owner->m_room.backgrounds[i];
-                if (!layer.visible || layer.foreground || layer.bgName.isEmpty()) continue;
-                const BackgroundResource* bg = m_owner->m_project->backgrounds.findByName(layer.bgName);
-                if (!bg || bg->image.isNull()) continue;
-                if (layer.stretch) {
-                    p.drawImage(r, bg->image);
-                } else {
-                    p.drawImage(QRectF(r.left() + layer.x * sx, r.top() + layer.y * sy,
-                                       bg->image.width() * sx, bg->image.height() * sy),
-                                bg->image);
+                if (!m_owner->m_room.backgrounds[i].foreground) {
+                    drawRoomBackgroundLayer(p, m_owner->m_project, m_owner->m_room, m_owner->m_room.backgrounds[i]);
                 }
             }
         }
 
-        // Draw tiles scaled to minimap
+        // 2. Depth-sorted tiles + instances (descending depth = back-to-front)
+        struct DrawEntry {
+            int depth = 0;
+            bool isTile = false;
+            int index = 0;
+        };
+        QVector<DrawEntry> drawList;
+        drawList.reserve(m_owner->m_room.tiles.size() + m_owner->m_room.instances.size());
+
         if (m_owner->m_showTiles && m_owner->m_project) {
-            for (const auto& t : m_owner->m_room.tiles) {
-                const BackgroundResource* bg = m_owner->m_project->backgrounds.findByName(t.bgName);
-                const QRectF dst(r.left() + t.x * sx, r.top() + t.y * sy,
-                                 qMax(1.0, qAbs(t.w * t.scaleX) * sx),
-                                 qMax(1.0, qAbs(t.h * t.scaleY) * sy));
-                if (bg && !bg->image.isNull()) {
-                    p.drawImage(dst, bg->image, QRect(t.xo, t.yo, t.w, t.h));
-                } else {
-                    p.fillRect(dst, QColor(120, 180, 120, 180));
+            for (int i = 0; i < m_owner->m_room.tiles.size(); ++i) {
+                const auto& t = m_owner->m_room.tiles[i];
+                if (m_owner->activeTabIndex() == 2 &&
+                    m_owner->m_hideOtherTileLayers && t.depth != m_owner->m_activeTileDepth) {
+                    continue;
                 }
+                drawList.append({t.depth, true, i});
+            }
+        }
+        if (m_owner->m_showObjects) {
+            for (int i = 0; i < m_owner->m_room.instances.size(); ++i) {
+                const auto& inst = m_owner->m_room.instances[i];
+                if (!m_owner->m_showInvisible && !resolveObjectVisible(m_owner->m_project, inst.objName)) {
+                    continue;
+                }
+                drawList.append({resolveObjectDepth(m_owner->m_project, inst.objName), false, i});
+            }
+        }
+        std::stable_sort(drawList.begin(), drawList.end(), [](const DrawEntry& a, const DrawEntry& b) {
+            return a.depth > b.depth;
+        });
+
+        const QPixmap noSp = loadDefaultNoSpritePixmap();
+        for (const auto& entry : drawList) {
+            if (entry.isTile) {
+                const auto& t = m_owner->m_room.tiles[entry.index];
+                if (t.w <= 0 || t.h <= 0) continue;
+                const BackgroundResource* bg = m_owner->m_project->backgrounds.findByName(t.bgName);
+                p.save();
+                p.setOpacity(gmsInstanceAlpha(t.colour) / 255.0);
+                p.translate(t.x, t.y);
+                p.scale(t.scaleX, t.scaleY);
+                if (bg && !bg->image.isNull()) {
+                    const QColor tint = gmsInstanceColor(t.colour);
+                    if (tint != Qt::white) {
+                        const QImage slice = tintImage(bg->image.copy(t.xo, t.yo, t.w, t.h), tint);
+                        if (!slice.isNull()) p.drawImage(0, 0, slice);
+                    } else {
+                        p.drawImage(QRectF(0, 0, t.w, t.h), bg->image, QRectF(t.xo, t.yo, t.w, t.h));
+                    }
+                } else {
+                    p.fillRect(QRectF(0, 0, t.w, t.h), QColor(120, 180, 120, 180));
+                }
+                p.restore();
+            } else {
+                const auto& inst = m_owner->m_room.instances[entry.index];
+                const SpriteResource* sp = resolveObjectSprite(m_owner->m_project, inst.objName);
+                p.save();
+                p.setOpacity(gmsInstanceAlpha(inst.colour) / 255.0);
+                p.translate(inst.x, inst.y);
+                p.rotate(-inst.rotation);
+                p.scale(inst.scaleX, inst.scaleY);
+                if (sp && !sp->frames.isEmpty()) {
+                    const QImage& frame = sp->frames.first();
+                    const QColor tint = gmsInstanceColor(inst.colour);
+                    if (tint != Qt::white) {
+                        p.drawImage(-sp->originX, -sp->originY, tintImage(frame, tint));
+                    } else {
+                        p.drawImage(-sp->originX, -sp->originY, frame);
+                    }
+                } else if (m_owner->m_showNoSprite) {
+                    p.drawPixmap(0, 0, noSp);
+                }
+                p.restore();
             }
         }
 
-        // Draw instances scaled to minimap using real sprites
-        if (m_owner->m_showObjects) {
-            const QPixmap noSp = loadDefaultNoSpritePixmap();
-            for (const auto& inst : m_owner->m_room.instances) {
-                const QRectF ir = instanceWorldRect(m_owner->m_project, inst);
-                const QRectF dst(r.left() + ir.left() * sx, r.top() + ir.top() * sy,
-                                 qMax(2.0, ir.width() * sx), qMax(2.0, ir.height() * sy));
-                if (const SpriteResource* sp = resolveObjectSprite(m_owner->m_project, inst.objName);
-                    sp && !sp->frames.isEmpty()) {
-                    p.drawImage(dst, sp->frames.first());
-                } else if (m_owner->m_showNoSprite) {
-                    p.drawPixmap(dst.toRect(), noSp);
+        // 3. Foregrounds
+        if (m_owner->m_showForegrounds && m_owner->m_project) {
+            for (int i = 0; i < 8; ++i) {
+                if (m_owner->m_room.backgrounds[i].foreground) {
+                    drawRoomBackgroundLayer(p, m_owner->m_project, m_owner->m_room, m_owner->m_room.backgrounds[i]);
                 }
             }
         }
@@ -1427,41 +1509,7 @@ protected:
     }
 
     void drawBackgroundLayer(QPainter& p, const RoomBackground& layer) const {
-        if (!layer.visible || layer.bgName.isEmpty() || !m_owner->m_project) return;
-        const BackgroundResource* bg = m_owner->m_project->backgrounds.findByName(layer.bgName);
-        if (!bg || bg->image.isNull()) return;
-        const int rw = m_owner->m_room.width;
-        const int rh = m_owner->m_room.height;
-        const QImage& img = bg->image;
-        if (layer.stretch) {
-            p.drawImage(QRect(0, 0, rw, rh), img);
-            return;
-        }
-        const int iw = img.width();
-        const int ih = img.height();
-        if (iw <= 0 || ih <= 0) return;
-
-        int startX = layer.x;
-        int endX = layer.x + iw;
-        if (layer.tileH) {
-            startX = layer.x % iw;
-            if (startX > 0) startX -= iw;
-            endX = rw;
-        }
-        int startY = layer.y;
-        int endY = layer.y + ih;
-        if (layer.tileV) {
-            startY = layer.y % ih;
-            if (startY > 0) startY -= ih;
-            endY = rh;
-        }
-        for (int y = startY; y < endY; y += ih) {
-            for (int x = startX; x < endX; x += iw) {
-                p.drawImage(x, y, img);
-                if (!layer.tileH) break;
-            }
-            if (!layer.tileV) break;
-        }
+        drawRoomBackgroundLayer(p, m_owner->m_project, m_owner->m_room, layer);
     }
 
     void paintEvent(QPaintEvent*) override {

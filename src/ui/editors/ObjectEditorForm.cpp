@@ -1,6 +1,7 @@
 #include "ui/editors/ObjectEditorForm.h"
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/editors/ActionParamsDialog.h"
 #include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/DnDActionWidgets.h"
@@ -496,6 +497,7 @@ ObjectEditorForm::ObjectEditorForm(const QString& resourceKey,
     refreshSpritePreview();
     refreshChildrenList();
     refreshEventList(m_working.events.isEmpty() ? -1 : 0);
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("ObjectForm"), this);
 }
 
 void ObjectEditorForm::assignSpriteName(const QString& spriteName) {
@@ -769,11 +771,12 @@ void ObjectEditorForm::onDeleteEvent() {
 
 void ObjectEditorForm::onEventsContextMenu(const QPoint& pos) {
     QMenu menu(this);
-    menu.addAction(tr("Add Event..."), this, &ObjectEditorForm::onAddEvent);
-    QAction* chg = menu.addAction(tr("Change Event..."), this, &ObjectEditorForm::onChangeEvent);
-    QAction* del = menu.addAction(tr("Delete Event"), this, &ObjectEditorForm::onDeleteEvent);
+    menu.addAction(tr("&Add Event..."), this, &ObjectEditorForm::onAddEvent);
+    QAction* chg = menu.addAction(tr("&Change Event..."), this, &ObjectEditorForm::onChangeEvent);
+    QAction* del = menu.addAction(tr("&Delete Event"), this, &ObjectEditorForm::onDeleteEvent);
     chg->setEnabled(m_currentEventIdx >= 0);
     del->setEnabled(m_currentEventIdx >= 0);
+    KeyBindingsRuntime::ensureMenuAutoMnemonics(&menu);
     menu.exec(m_eventList->viewport()->mapToGlobal(pos));
 }
 

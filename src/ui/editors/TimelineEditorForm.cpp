@@ -1,6 +1,7 @@
 #include "ui/editors/TimelineEditorForm.h"
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/editors/ActionParamsDialog.h"
 #include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/DnDActionWidgets.h"
@@ -172,6 +173,7 @@ TimelineEditorForm::TimelineEditorForm(const QString& resourceKey,
     });
 
     sortAndRefreshMoments(m_working.moments.isEmpty() ? -1 : m_working.moments.first().step);
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("TimeLineForm"), this);
 }
 
 void TimelineEditorForm::syncCurrentMomentActions() {

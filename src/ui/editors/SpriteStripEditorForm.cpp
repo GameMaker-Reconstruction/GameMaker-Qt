@@ -1,6 +1,7 @@
 #include "ui/editors/SpriteStripEditorForm.h"
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/editors/DnDActionWidgets.h"
 #include "ui/editors/ImageEditorForm.h"
 #include "ui/editors/ImageEffectDialog.h"
@@ -538,6 +539,8 @@ void SpriteStripEditorForm::buildMenusAndToolBar() {
     m_toolBar->addSeparator();
     m_toolBar->addAction(aEdit);
     m_toolBar->addAction(aPremul);
+
+    KeyBindingsRuntime::instance().autoBindFormMenus(QStringLiteral("SpriteEditorForm"), m_menuBar);
 }
 
 void SpriteStripEditorForm::pushUndo() {

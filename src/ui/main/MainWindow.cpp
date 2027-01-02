@@ -11,6 +11,8 @@
 #include "ui/code/CodeEditorWidget.h"
 #include "ui/code/GmlDictionary.h"
 #include "ui/dialogs/ConfigManagerDialog.h"
+#include "ui/dialogs/KeyBindingsDialog.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/dialogs/PreferencesDialog.h"
 #include "ui/dialogs/ProgressDialog.h"
 #include "ui/dialogs/ProjectCheckWindows.h"
@@ -468,15 +470,15 @@ void MainWindow::buildMenus() {
     connect(m_actNewToolbar, &QAction::triggered, this, [this]() { onNewProject(m_profile.dialect); });
 
     m_actOpen = fileMenu->addAction(tr("&Open Project..."), QKeySequence::Open, this, &MainWindow::onOpenProject);
-    fileMenu->addAction(tr("&Import Project..."), QKeySequence(Qt::CTRL | Qt::Key_I), this, &MainWindow::onOpenProject);
+    QAction* actImportProj = fileMenu->addAction(tr("&Import Project..."), QKeySequence(Qt::CTRL | Qt::Key_I), this, &MainWindow::onOpenProject);
 
     m_recentMenu = fileMenu->addMenu(tr("&Recent Projects"));
 
     fileMenu->addSeparator();
     m_actSave = fileMenu->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::onSaveProject);
     m_actSaveAs = fileMenu->addAction(tr("Save &As..."), this, &MainWindow::onSaveProjectAs);
-    fileMenu->addAction(tr("Sa&ve All"), this, &MainWindow::onSaveProject);
-    fileMenu->addAction(tr("Export Project..."), this, &MainWindow::onSaveProjectAs);
+    QAction* actSaveAll = fileMenu->addAction(tr("Sa&ve All"), this, &MainWindow::onSaveProject);
+    QAction* actExportProj = fileMenu->addAction(tr("Export Project..."), this, &MainWindow::onSaveProjectAs);
     fileMenu->addSeparator();
     m_actCreateExec = fileMenu->addAction(tr("&Create Application..."), this, &MainWindow::onCreateExecutable);
     fileMenu->addSeparator();
@@ -530,8 +532,8 @@ void MainWindow::buildMenus() {
     editMenu->addSeparator();
     m_actEditFindResource = editMenu->addAction(tr("&Find Resource..."), QKeySequence(Qt::CTRL | Qt::Key_R),
                                                 this, &MainWindow::onFindResource);
-    editMenu->addAction(tr("&Expand Resource Tree"), m_resourceTree, &ResourceTreeWidget::expandAllNodes);
-    editMenu->addAction(tr("C&ollapse Resource Tree"), m_resourceTree, &ResourceTreeWidget::collapseAllNodes);
+    QAction* actExpandTree = editMenu->addAction(tr("&Expand Resource Tree"), m_resourceTree, &ResourceTreeWidget::expandAllNodes);
+    QAction* actCollapseTree = editMenu->addAction(tr("C&ollapse Resource Tree"), m_resourceTree, &ResourceTreeWidget::collapseAllNodes);
     editMenu->addSeparator();
     m_actEditShowObjInfo = editMenu->addAction(tr("Show &Object Information"), this, &MainWindow::onShowAllObjectInfo);
 
@@ -597,26 +599,26 @@ void MainWindow::buildMenus() {
 
     // --- Scripts menu ---
     QMenu* scriptsMenu = m_menuBar->addMenu(tr("&Scripts"));
-    scriptsMenu->addAction(tr("Show Built-in &Variables"), this, &MainWindow::onShowBuiltInVariables);
-    scriptsMenu->addAction(tr("Show Built-in &Functions"), this, &MainWindow::onShowBuiltInFunctions);
-    scriptsMenu->addAction(tr("Show &Extension Functions"), this, &MainWindow::onShowExtensionFunctions);
-    scriptsMenu->addAction(tr("Show &Constants"), this, &MainWindow::onShowConstants);
+    QAction* actBuiltInVars = scriptsMenu->addAction(tr("Show Built-in &Variables"), this, &MainWindow::onShowBuiltInVariables);
+    QAction* actBuiltInFuncs = scriptsMenu->addAction(tr("Show Built-in &Functions"), this, &MainWindow::onShowBuiltInFunctions);
+    QAction* actExtFuncs = scriptsMenu->addAction(tr("Show &Extension Functions"), this, &MainWindow::onShowExtensionFunctions);
+    QAction* actShowConsts = scriptsMenu->addAction(tr("Show &Constants"), this, &MainWindow::onShowConstants);
     scriptsMenu->addSeparator();
-    scriptsMenu->addAction(tr("&Show Resource Names"), this, &MainWindow::onShowResourceNames);
+    QAction* actShowResNames = scriptsMenu->addAction(tr("&Show Resource Names"), this, &MainWindow::onShowResourceNames);
     QAction* actSearchScripts = scriptsMenu->addAction(
         tr("S&earch in Scripts..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F),
         this, &MainWindow::onSearchInScripts);
     actSearchScripts->setShortcutContext(Qt::ApplicationShortcut);
     scriptsMenu->addSeparator();
-    scriptsMenu->addAction(tr("Check &Resource Names"), this, &MainWindow::onCheckResourceNames);
-    scriptsMenu->addAction(tr("Check &All Scripts"), this, &MainWindow::onCheckAllScripts);
+    QAction* actCheckResNames = scriptsMenu->addAction(tr("Check &Resource Names"), this, &MainWindow::onCheckResourceNames);
+    QAction* actCheckAllScripts = scriptsMenu->addAction(tr("Check &All Scripts"), this, &MainWindow::onCheckAllScripts);
     scriptsMenu->addSeparator();
-    scriptsMenu->addAction(tr("Clear All Breakpoints"), this, [this]() {
+    QAction* actClearBreakpoints = scriptsMenu->addAction(tr("Clear All Breakpoints"), this, [this]() {
         if (m_debuggerWindow) {
             m_debuggerWindow->clearAllBreakpoints();
         }
     });
-    scriptsMenu->addAction(tr("Clear All Bookmarks"), this, &MainWindow::onClearAllBookmarks);
+    QAction* actClearBookmarks = scriptsMenu->addAction(tr("Clear All Bookmarks"), this, &MainWindow::onClearAllBookmarks);
 
     // --- Run menu ---
     QMenu* runMenu = m_menuBar->addMenu(tr("R&un"));
@@ -627,22 +629,99 @@ void MainWindow::buildMenus() {
     m_actStop = runMenu->addAction(tr("&Stop"), this, &MainWindow::onStopGame);
     m_actClean = runMenu->addAction(tr("&Clean build"), QKeySequence(Qt::Key_F7), this, &MainWindow::onCleanBuild);
     runMenu->addSeparator();
-    runMenu->addAction(tr("Configuration Manager..."), this, &MainWindow::onManageConfigurations);
+    QAction* actConfigMgr = runMenu->addAction(tr("Configuration Manager..."), this, &MainWindow::onManageConfigurations);
 
     // --- Help menu ---
     QMenu* helpMenu = m_menuBar->addMenu(tr("&Help"));
     m_actHelp = helpMenu->addAction(tr("Open the &Manual"), QKeySequence(Qt::Key_F1));
     helpMenu->addSeparator();
-    helpMenu->addAction(tr("Key Bindings..."));
+    helpMenu->addAction(tr("Key Bindings..."), this, [this]() {
+        KeyBindingsDialog dlg(this);
+        dlg.exec();
+    });
     helpMenu->addSeparator();
     helpMenu->addAction(tr("&About GameMaker-Qt..."), this, &MainWindow::onAbout);
 
+    // Bind MainWindow menus & actions to customizable GMS 1.4 KeyBindings ("MainForm")
+    {
+        auto& kb = KeyBindingsRuntime::instance();
+        const QString f = QStringLiteral("MainForm");
+        kb.bindMenu(f, QStringLiteral("File1"), fileMenu);
+        kb.bindMenu(f, QStringLiteral("New1"), newSubMenu);
+        kb.bindAction(f, QStringLiteral("New1"), m_actNewToolbar, true, false, QKeySequence::New);
+        kb.bindAction(f, QStringLiteral("Open1"), m_actOpen);
+        kb.bindAction(f, QStringLiteral("Import1"), actImportProj);
+        kb.bindMenu(f, QStringLiteral("RecentFiles1"), m_recentMenu);
+        kb.bindAction(f, QStringLiteral("Save1"), m_actSave);
+        kb.bindAction(f, QStringLiteral("SaveAs1"), m_actSaveAs);
+        kb.bindAction(f, QStringLiteral("SaveAll1"), actSaveAll);
+        kb.bindAction(f, QStringLiteral("ExportProject1"), actExportProj);
+        kb.bindAction(f, QStringLiteral("Createstandalone1"), m_actCreateExec);
+        kb.bindAction(f, QStringLiteral("Preferences1"), m_actPreferences);
+        kb.bindAction(f, QStringLiteral("Exit1"), m_actExit);
+
+        kb.bindMenu(f, QStringLiteral("Edit1"), editMenu);
+        kb.bindAction(f, QStringLiteral("Add3"), m_actEditCreate);
+        kb.bindAction(f, QStringLiteral("Duplicate2"), m_actEditDuplicate);
+        kb.bindAction(f, QStringLiteral("AddGroup2"), m_actEditCreateGroup);
+        kb.bindAction(f, QStringLiteral("Delete2"), m_actEditDelete);
+        kb.bindAction(f, QStringLiteral("Rename2"), m_actEditRename);
+        kb.bindAction(f, QStringLiteral("Properties2"), m_actEditProperties);
+        kb.bindAction(f, QStringLiteral("FindResource1"), m_actEditFindResource);
+        kb.bindAction(f, QStringLiteral("ExpandResourceTree1"), actExpandTree);
+        kb.bindAction(f, QStringLiteral("CollapseResourceTree1"), actCollapseTree);
+        kb.bindAction(f, QStringLiteral("ShowObjectInformation1"), m_actEditShowObjInfo);
+
+        kb.bindMenu(f, QStringLiteral("Window1"), m_windowMenu);
+        kb.bindAction(f, QStringLiteral("Cascade1"), m_actCascade);
+        kb.bindAction(f, QStringLiteral("ShowCompileForm1"), m_actShowCompileForm);
+        kb.bindAction(f, QStringLiteral("CloseAll1"), m_actCloseAll);
+
+        kb.bindMenu(f, QStringLiteral("Add2"), resMenu);
+        kb.bindAction(f, QStringLiteral("AddSprite1"), m_actAddSprite);
+        kb.bindAction(f, QStringLiteral("AddSound1"), m_actAddSound);
+        kb.bindAction(f, QStringLiteral("AddBackground1"), m_actAddBackground);
+        kb.bindAction(f, QStringLiteral("AddPath1"), m_actAddPath);
+        kb.bindAction(f, QStringLiteral("AddScript1"), m_actAddScript);
+        kb.bindAction(f, QStringLiteral("CreateShader1"), m_actAddShader);
+        kb.bindAction(f, QStringLiteral("AddFont1"), m_actAddFont);
+        kb.bindAction(f, QStringLiteral("AddTimeLine1"), m_actAddTimeline);
+        kb.bindAction(f, QStringLiteral("AddObject1"), m_actAddObject);
+        kb.bindAction(f, QStringLiteral("AddRoom1"), m_actAddRoom);
+        kb.bindAction(f, QStringLiteral("ChangeGameOptions1"), m_actGameOptions);
+        kb.bindAction(f, QStringLiteral("DefineConstants1"), m_actMacrosOrConstants);
+        kb.bindAction(f, QStringLiteral("IncludedFiles1"), m_actIncludedFiles);
+
+        kb.bindMenu(f, QStringLiteral("Scripts1"), scriptsMenu);
+        kb.bindAction(f, QStringLiteral("ShowBuiltinVariables1"), actBuiltInVars);
+        kb.bindAction(f, QStringLiteral("ShowBuiltinFunctions1"), actBuiltInFuncs);
+        kb.bindAction(f, QStringLiteral("ShowExtensionFunctions1"), actExtFuncs);
+        kb.bindAction(f, QStringLiteral("ShowConstants1"), actShowConsts);
+        kb.bindAction(f, QStringLiteral("ShowResourceNames1"), actShowResNames);
+        kb.bindAction(f, QStringLiteral("SearchinScripts1"), actSearchScripts);
+        kb.bindAction(f, QStringLiteral("CheckResourceNames1"), actCheckResNames);
+        kb.bindAction(f, QStringLiteral("CheckAllScripts1"), actCheckAllScripts);
+        kb.bindAction(f, QStringLiteral("ClearAllBreakpoints1"), actClearBreakpoints);
+        kb.bindAction(f, QStringLiteral("ClearAllBookmarks1"), actClearBookmarks);
+
+        kb.bindMenu(f, QStringLiteral("Play1"), runMenu);
+        kb.bindAction(f, QStringLiteral("Run1"), m_actRun);
+        kb.bindAction(f, QStringLiteral("Debug1"), m_actDebug);
+        kb.bindAction(f, QStringLiteral("Cleanbuild1"), m_actClean);
+        kb.bindAction(f, QStringLiteral("ConfigurationManager1"), actConfigMgr);
+
+        kb.bindMenu(f, QStringLiteral("Help1"), helpMenu);
+        kb.bindAction(f, QStringLiteral("Contents1"), m_actHelp);
+    }
+
     // Share IDE-wide shortcut actions with pop-out resource/code editor windows and floating CompileForm
-    // so Ctrl+S, F5, F6, F7, Ctrl+O, Ctrl+R, Ctrl+Alt+* work regardless of which editor window has focus,
+    // so Ctrl+S, F5, F6, F7, Ctrl+O, Ctrl+R, Shift+Ctrl+* work regardless of which editor window has focus,
     // while avoiding conflicts with GmsDebuggerWindow (F5 Continue) or modal dialogs (ImageEditor Ctrl+S).
     const QList<QAction*> sharedEditorActions = {
+        m_actNewToolbar,
         m_actSave,
         m_actOpen,
+        m_actCreateExec,
         m_actRun,
         m_actDebug,
         m_actClean,

@@ -1,6 +1,7 @@
 #include "ui/editors/PathEditorForm.h"
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/editors/DnDActionWidgets.h"
 #include "ui/editors/ImageProcessing.h"
 
@@ -591,6 +592,7 @@ PathEditorForm::PathEditorForm(const QString& resourceKey,
         selectRoomBackground(m_working.backRoomName);
     }
     refreshPointList(m_working.points.isEmpty() ? -1 : 0);
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("PathForm"), this);
 }
 
 QSize PathEditorForm::sizeHint() const {

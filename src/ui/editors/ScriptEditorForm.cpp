@@ -3,6 +3,7 @@
 #include "skin/VclWindowFrame.h"
 #include "ui/code/CodeEditorWidget.h"
 #include "ui/code/GmlDictionary.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 
 #include <QFile>
 #include <QFileDialog>
@@ -272,6 +273,7 @@ ScriptEditorForm::ScriptEditorForm(const QString& resourceKey,
 
     setDirty(false);
     onUpdateCursorStatus();
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("ScriptForm"), this);
 }
 
 CodeEditorWidget* ScriptEditorForm::createTabEditor(const QString& initialCode) {

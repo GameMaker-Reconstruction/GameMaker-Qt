@@ -1,6 +1,8 @@
 #include "core/AppSettings.h"
+#include "core/KeyBindingsManager.h"
 #include "core/LocalizationManager.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/main/MainWindow.h"
 
 #include <QApplication>
@@ -65,6 +67,10 @@ int main(int argc, char* argv[]) {
     auto& skin = gmide::SkinManager::instance();
     skin.initialize(resDir);
     skin.applySkin(settings.skinName, &app);
+
+    // Initialize GMS 1.4-compatible Key Bindings & global bare-key Anchor dispatcher
+    gmide::KeyBindingsManager::instance().initialize(resDir);
+    gmide::KeyBindingsRuntime::instance().installApplicationFilter(&app);
 
     gmide::MainWindow mainWindow(settings);
     if (parser.isSet(dialectOpt)) {

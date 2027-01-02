@@ -1,6 +1,8 @@
 #include "ui/editors/ImageEditorForm.h"
+#include "core/KeyBindingsManager.h"
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 
 #include <QAction>
 #include <QApplication>
@@ -1237,6 +1239,7 @@ void ImageEditorForm::initUi(const QString& title) {
     outer->addWidget(m_statusBar, 0);
 
     applyCurrentSkin();
+    setProperty("gm_disableBareMnemonics", true);
     setActiveTool(ToolPaint);
     updateUndoRedoUi();
     updatePreviewAndStatus();
@@ -1370,6 +1373,8 @@ void ImageEditorForm::buildMenusAndToolBar() {
     m_toolBar->addSeparator();
     m_toolBar->addAction(m_actGrid);
     m_toolBar->addAction(m_actPreview);
+
+    KeyBindingsRuntime::instance().autoBindFormMenus(QStringLiteral("ImageEditorForm"), m_menuBar);
 }
 
 void ImageEditorForm::buildLeftPanel(QWidget* parent) {
@@ -2186,23 +2191,44 @@ void ImageEditorForm::onGradientFill() {
 }
 
 void ImageEditorForm::keyPressEvent(QKeyEvent* e) {
+    const Qt::KeyboardModifiers cleanMods = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+    const QKeySequence pressed(QKeyCombination(cleanMods, static_cast<Qt::Key>(e->key())));
+    const auto& kb = KeyBindingsManager::instance();
+    const QString formId = QStringLiteral("ImageEditorForm");
+
+    auto matchTool = [&](const char* name, const QKeySequence& fallback, Tool tool) -> bool {
+        const QKeySequence seq = kb.keySequence(formId, QLatin1String(name), fallback);
+        if (!seq.isEmpty() && seq == pressed) {
+            setActiveTool(tool);
+            return true;
+        }
+        return false;
+    };
+
+    if (matchTool("PaintTool1", QKeySequence(Qt::Key_D), ToolPaint)) return;
+    if (matchTool("SprayTool1", QKeySequence(Qt::Key_A), ToolSpray)) return;
+    if (matchTool("EraserTool1", QKeySequence(Qt::Key_E), ToolErase)) return;
+    if (matchTool("ColourPicker1", QKeySequence(Qt::Key_C), ToolGetColor)) return;
+    if (matchTool("LineTool1", QKeySequence(Qt::Key_L), ToolLine)) return;
+    if (matchTool("PolygonTool1", QKeySequence(Qt::Key_P), ToolPolygon)) return;
+    if (matchTool("RectangleTool1", QKeySequence(Qt::Key_R), ToolRectangle)) return;
+    if (matchTool("EllipseTool1", QKeySequence(Qt::Key_I), ToolEllipse)) return;
+    if (matchTool("RoundRectangleTool1", QKeySequence(Qt::Key_O), ToolRoundRect)) return;
+    if (matchTool("RectangleSelect1", QKeySequence(Qt::Key_S), ToolSelectRect)) return;
+    if (matchTool("FillTool1", QKeySequence(Qt::Key_F), ToolFill)) return;
+    if (matchTool("ColourChangeTool1", QKeySequence(Qt::Key_H), ToolColorChange)) return;
+    if (matchTool("extTool1", QKeySequence(Qt::Key_T), ToolText)) return;
+    if (matchTool("WandSelect1", QKeySequence(Qt::Key_W), ToolSelectWand)) return;
+    if (matchTool("SpraySelect1", QKeySequence(Qt::Key_Y), ToolSelectSpray)) return;
+
+    const QKeySequence scratchSeq = kb.keySequence(formId, QStringLiteral("oggleScratchPage2"), QKeySequence(Qt::Key_J));
+    if (!scratchSeq.isEmpty() && scratchSeq == pressed) {
+        onToggleScratchPage();
+        return;
+    }
+
     if (e->modifiers() == Qt::NoModifier) {
         switch (e->key()) {
-        case Qt::Key_D: setActiveTool(ToolPaint); return;
-        case Qt::Key_A: setActiveTool(ToolSpray); return;
-        case Qt::Key_E: setActiveTool(ToolErase); return;
-        case Qt::Key_C: setActiveTool(ToolGetColor); return;
-        case Qt::Key_L: setActiveTool(ToolLine); return;
-        case Qt::Key_P: setActiveTool(ToolPolygon); return;
-        case Qt::Key_R: setActiveTool(ToolRectangle); return;
-        case Qt::Key_I: setActiveTool(ToolEllipse); return;
-        case Qt::Key_O: setActiveTool(ToolRoundRect); return;
-        case Qt::Key_S: setActiveTool(ToolSelectRect); return;
-        case Qt::Key_F: setActiveTool(ToolFill); return;
-        case Qt::Key_H: setActiveTool(ToolColorChange); return;
-        case Qt::Key_T: setActiveTool(ToolText); return;
-        case Qt::Key_W: setActiveTool(ToolSelectWand); return;
-        case Qt::Key_Y: setActiveTool(ToolSelectSpray); return;
         case Qt::Key_Escape: cancelSelection(); return;
         case Qt::Key_Return:
         case Qt::Key_Enter: commitFloatingSelection(); return;

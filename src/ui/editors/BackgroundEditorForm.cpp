@@ -1,6 +1,7 @@
 #include "ui/editors/BackgroundEditorForm.h"
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/editors/ImageEditorForm.h"
 #include "ui/editors/ImageProcessing.h"
 
@@ -35,7 +36,9 @@ protected:
 
 class BackgroundEditorForm::BackgroundPreviewCanvas : public QWidget {
 public:
-    explicit BackgroundPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {}
+    explicit BackgroundPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
+        setFocusPolicy(Qt::ClickFocus);
+    }
 
     void setBackground(const BackgroundResource& bg) {
         m_bg = bg;
@@ -243,6 +246,7 @@ BackgroundEditorForm::BackgroundEditorForm(const QString& resourceKey,
     wireTileEdit(m_tileVSepEdit, m_working.tileVSep,    0);
 
     refreshUiFromWorking();
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("BackgroundForm"), this);
 }
 
 QSize BackgroundEditorForm::sizeHint() const {

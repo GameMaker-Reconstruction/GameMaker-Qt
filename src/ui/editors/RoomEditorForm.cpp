@@ -1,6 +1,7 @@
 #include "ui/editors/RoomEditorForm.h"
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/editors/CodeActionEditorForm.h"
 #include "ui/editors/ImageProcessing.h"
 
@@ -694,6 +695,7 @@ class RoomEditorForm::MultiLineTabBar : public QWidget {
 public:
     explicit MultiLineTabBar(QWidget* parent = nullptr) : QWidget(parent) {
         setMouseTracking(true);
+        setFocusPolicy(Qt::ClickFocus);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
@@ -701,6 +703,15 @@ public:
         m_labels.append(label);
         recomputeLayout();
         return m_labels.size() - 1;
+    }
+
+    void setTabLabel(int index, const QString& label) {
+        if (index < 0 || index >= m_labels.size()) return;
+        if (m_labels[index] != label) {
+            m_labels[index] = label;
+            recomputeLayout();
+            update();
+        }
     }
 
     int currentIndex() const { return m_current; }
@@ -2561,23 +2572,26 @@ RoomEditorForm::RoomEditorForm(const QString& resourceKey,
     mainSplit->setStretchFactor(1, 1);
     rootLay->addWidget(mainSplit, 1);
 
-    // Keyboard shortcuts matching TRoomForm SpecialKeys (scoped to this editor & its children)
-    auto bindKey = [&](const QKeySequence& seq, const std::function<void()>& fn) {
-        auto* sc = new QShortcut(seq, this);
+    // Keyboard shortcuts matching TRoomForm SpecialKeys (bound dynamically to KeyBindings "RoomForm")
+    auto bindKey = [&](const char* entryName, const QKeySequence& fallback, const std::function<void()>& fn) {
+        auto* sc = new QShortcut(fallback, this);
         sc->setContext(Qt::WidgetWithChildrenShortcut);
         connect(sc, &QShortcut::activated, this, fn);
+        if (entryName && entryName[0] != '\0') {
+            KeyBindingsRuntime::instance().bindShortcut(
+                QStringLiteral("RoomForm"), QLatin1String(entryName), sc, fallback);
+        }
     };
-    bindKey(QKeySequence::Undo, [this]() { performUndo(); });
-    bindKey(QKeySequence::Copy, [this]() { copySelectedInstances(); });
-    bindKey(QKeySequence::Paste, [this]() { pasteClipboardInstances(QPoint(m_room.hSnap, m_room.vSnap)); });
+    bindKey("key_undo", QKeySequence::Undo, [this]() { performUndo(); });
+    bindKey("CopySelection2", QKeySequence::Copy, [this]() { copySelectedInstances(); });
+    bindKey("PasteSelection2", QKeySequence::Paste, [this]() { pasteClipboardInstances(QPoint(m_room.hSnap, m_room.vSnap)); });
     auto toggleGrid = [this]() {
         m_showGrid = !m_showGrid;
         if (m_actGrid) m_actGrid->setChecked(m_showGrid);
         refreshCanvasAndMinimap();
     };
-    bindKey(QKeySequence(Qt::Key_G), toggleGrid);
-    bindKey(QKeySequence(Qt::CTRL | Qt::Key_G), toggleGrid);
-    bindKey(QKeySequence(Qt::CTRL | Qt::Key_A), [this]() {
+    bindKey("ToggleGrid1", QKeySequence(Qt::CTRL | Qt::Key_G), toggleGrid);
+    bindKey("SelectAllInstances1", QKeySequence(Qt::CTRL | Qt::Key_A), [this]() {
         m_selectedInstances.clear();
         for (int i = 0; i < m_room.instances.size(); ++i) m_selectedInstances.insert(i);
         m_primaryInstance = m_room.instances.isEmpty() ? -1 : m_room.instances.size() - 1;
@@ -2592,11 +2606,169 @@ RoomEditorForm::RoomEditorForm(const QString& resourceKey,
         }
         refreshCanvasAndMinimap();
     };
-    bindKey(QKeySequence(Qt::Key_C), toggleHighlightCreationCode);
-    bindKey(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C), toggleHighlightCreationCode);
+    bindKey("HighlightObjectswithCreationCode1", QKeySequence(Qt::Key_C), toggleHighlightCreationCode);
+    bindKey("ResetZoom1", QKeySequence(Qt::CTRL | Qt::Key_0), [this]() {
+        m_zoom = 1.0;
+        centerRoomInViewport();
+    });
+    bindKey("ZoomOut1", QKeySequence(Qt::CTRL | Qt::Key_Minus), [this]() { setZoom(m_zoom / 1.5); });
+    bindKey("ZoomIn1", QKeySequence(Qt::CTRL | Qt::Key_Equal), [this]() { setZoom(m_zoom * 1.5); });
+
+    // Transform SpecialKeys (Flip / Scale / Rotate selected instances or tile)
+    auto flipSelected = [this](bool horiz) {
+        bool changed = false;
+        if (!m_selectedInstances.isEmpty()) {
+            pushUndoSnapshot();
+            for (int idx : m_selectedInstances) {
+                if (idx >= 0 && idx < m_room.instances.size() && !m_room.instances[idx].locked) {
+                    if (horiz) m_room.instances[idx].scaleX = -m_room.instances[idx].scaleX;
+                    else       m_room.instances[idx].scaleY = -m_room.instances[idx].scaleY;
+                    changed = true;
+                }
+            }
+        } else if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size() && !m_room.tiles[m_selectedTile].locked) {
+            pushUndoSnapshot();
+            if (horiz) m_room.tiles[m_selectedTile].scaleX = -m_room.tiles[m_selectedTile].scaleX;
+            else       m_room.tiles[m_selectedTile].scaleY = -m_room.tiles[m_selectedTile].scaleY;
+            changed = true;
+        }
+        if (changed) {
+            setDirty(true);
+            refreshObjectTabInspector();
+            refreshCanvasAndMinimap();
+        }
+    };
+    auto scaleSelected = [this](double factor) {
+        bool changed = false;
+        if (!m_selectedInstances.isEmpty()) {
+            pushUndoSnapshot();
+            for (int idx : m_selectedInstances) {
+                if (idx >= 0 && idx < m_room.instances.size() && !m_room.instances[idx].locked) {
+                    m_room.instances[idx].scaleX *= factor;
+                    m_room.instances[idx].scaleY *= factor;
+                    changed = true;
+                }
+            }
+        } else if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size() && !m_room.tiles[m_selectedTile].locked) {
+            pushUndoSnapshot();
+            m_room.tiles[m_selectedTile].scaleX *= factor;
+            m_room.tiles[m_selectedTile].scaleY *= factor;
+            changed = true;
+        }
+        if (changed) {
+            setDirty(true);
+            refreshObjectTabInspector();
+            refreshCanvasAndMinimap();
+        }
+    };
+    auto rotateSelected = [this](double deltaDeg) {
+        if (m_selectedInstances.isEmpty()) return;
+        bool changed = false;
+        pushUndoSnapshot();
+        for (int idx : m_selectedInstances) {
+            if (idx >= 0 && idx < m_room.instances.size() && !m_room.instances[idx].locked) {
+                double r = std::fmod(m_room.instances[idx].rotation + deltaDeg, 360.0);
+                if (r < 0.0) r += 360.0;
+                m_room.instances[idx].rotation = r;
+                changed = true;
+            }
+        }
+        if (changed) {
+            setDirty(true);
+            refreshObjectTabInspector();
+            refreshCanvasAndMinimap();
+        }
+    };
+    bindKey("FlipTileorInstanceonYAxis1", QKeySequence(Qt::Key_F), [flipSelected]() { flipSelected(false); });
+    bindKey("FlipTileorInstanceonXAxis1", QKeySequence(Qt::Key_M), [flipSelected]() { flipSelected(true); });
+    bindKey("ScaleTileorInstanceUp1", QKeySequence(Qt::Key_Minus), [scaleSelected]() { scaleSelected(1.1); });
+    bindKey("ScaleTileorInstanceDown1", QKeySequence(Qt::Key_Plus), [scaleSelected]() { scaleSelected(1.0 / 1.1); });
+    bindKey("RotateInstanceClockwise1", QKeySequence(Qt::Key_Slash), [rotateSelected]() { rotateSelected(-1.0); });
+    bindKey("RotateInstanceCounterClockwise1", QKeySequence(Qt::Key_Asterisk), [rotateSelected]() { rotateSelected(1.0); });
+    bindKey("RotateInstanceClockwiseby51", QKeySequence(Qt::Key_8), [rotateSelected]() { rotateSelected(-5.0); });
+    bindKey("RotateInstanceCounterClockwiseby51", QKeySequence(Qt::Key_9), [rotateSelected]() { rotateSelected(5.0); });
+    bindKey("RotateInstanceClockwiseby101", QKeySequence(Qt::Key_5), [rotateSelected]() { rotateSelected(-10.0); });
+    bindKey("RotateInstanceCounterClockwiseby101", QKeySequence(Qt::Key_6), [rotateSelected]() { rotateSelected(10.0); });
+
+    // ObjectPopup & TilePopup keyboard shortcuts (e.g. default ObjectDelete1 = Alt+D, plus any user-bound shortcuts)
+    bindKey("ObjectDelete1", QKeySequence(Qt::ALT | Qt::Key_D), [this]() {
+        if (!m_selectedInstances.isEmpty()) deleteSelectedEntities();
+    });
+    bindKey("EditObject1", QKeySequence(), [this]() {
+        if (m_primaryInstance >= 0 && m_primaryInstance < m_room.instances.size()) {
+            emit openResourceRequested(ResourceCategory::Objects, m_room.instances[m_primaryInstance].objName);
+        }
+    });
+    bindKey("ObjectCreationCode1", QKeySequence(), [this]() {
+        if (m_primaryInstance >= 0 && m_primaryInstance < m_room.instances.size()) {
+            editInstanceCreationCode(m_primaryInstance);
+        }
+    });
+    bindKey("InstanceProperties1", QKeySequence(), [this]() {
+        if (m_profile.hasRoomInstanceTransforms && m_primaryInstance >= 0 && m_primaryInstance < m_room.instances.size()) {
+            editInstanceProperties(m_primaryInstance);
+        }
+    });
+    bindKey("SnaptoGrid1", QKeySequence(), [this]() {
+        if (m_selectedInstances.isEmpty()) return;
+        pushUndoSnapshot();
+        const int hs = qMax(1, m_room.hSnap);
+        const int vs = qMax(1, m_room.vSnap);
+        for (int idx : m_selectedInstances) {
+            if (idx >= 0 && idx < m_room.instances.size() && !m_room.instances[idx].locked) {
+                m_room.instances[idx].x = qRound(double(m_room.instances[idx].x) / hs) * hs;
+                m_room.instances[idx].y = qRound(double(m_room.instances[idx].y) / vs) * vs;
+            }
+        }
+        setDirty(true);
+        refreshObjectTabInspector();
+        refreshCanvasAndMinimap();
+    });
+    bindKey("ObjectLock1", QKeySequence(), [this]() {
+        if (m_primaryInstance >= 0 && m_primaryInstance < m_room.instances.size()) {
+            m_room.instances[m_primaryInstance].locked = !m_room.instances[m_primaryInstance].locked;
+            setDirty(true);
+            refreshCanvasAndMinimap();
+        }
+    });
+    bindKey("CopyInstanceName1", QKeySequence(), [this]() {
+        if (m_primaryInstance >= 0 && m_primaryInstance < m_room.instances.size()) {
+            const auto& inst = m_room.instances[m_primaryInstance];
+            QApplication::clipboard()->setText(inst.name.isEmpty() ? QString::number(inst.id) : inst.name);
+        }
+    });
+    bindKey("TileDelete1", QKeySequence(), [this]() {
+        if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size()) deleteSelectedEntities();
+    });
+    bindKey("TileProperties1", QKeySequence(), [this]() {
+        if (m_profile.hasRoomInstanceTransforms && m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size()) {
+            editTileProperties(m_selectedTile);
+        }
+    });
+    bindKey("TileSnapToGrid1", QKeySequence(), [this]() {
+        if (m_selectedTile < 0 || m_selectedTile >= m_room.tiles.size() || m_room.tiles[m_selectedTile].locked) return;
+        pushUndoSnapshot();
+        const int hs = qMax(1, m_room.hSnap);
+        const int vs = qMax(1, m_room.vSnap);
+        m_room.tiles[m_selectedTile].x = qRound(double(m_room.tiles[m_selectedTile].x) / hs) * hs;
+        m_room.tiles[m_selectedTile].y = qRound(double(m_room.tiles[m_selectedTile].y) / vs) * vs;
+        setDirty(true);
+        refreshCanvasAndMinimap();
+    });
+    bindKey("TileLocked1", QKeySequence(), [this]() {
+        if (m_selectedTile >= 0 && m_selectedTile < m_room.tiles.size()) {
+            m_room.tiles[m_selectedTile].locked = !m_room.tiles[m_selectedTile].locked;
+            setDirty(true);
+            refreshCanvasAndMinimap();
+        }
+    });
 
     loadUiFromModel();
     setDirty(false);
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("RoomForm"), this);
+    if (m_canvas) {
+        m_canvas->setFocus();
+    }
 }
 
 void RoomEditorForm::buildToolbar() {
@@ -2782,6 +2954,9 @@ void RoomEditorForm::setActiveTab(int index) {
     m_tabStack->setCurrentIndex(index);
     if (m_tabBar) {
         m_tabBar->setCurrentIndex(index);
+        if (isVisible()) {
+            m_tabBar->setFocus();
+        }
     }
     if (index == 2) {
         if (!m_selectedInstances.isEmpty() || m_primaryInstance >= 0) {
@@ -2844,41 +3019,55 @@ void RoomEditorForm::buildLeftPanel(QWidget* host) {
     paneLay->addWidget(m_tabStack, 1);
     topLay->addWidget(paneFrame, 1);
 
-    auto addMultiRowTab = [&](const QString& label, QWidget* page) {
+    auto addMultiRowTab = [&](const char* bindingName, const QString& label, QWidget* page) {
         m_tabStack->addWidget(page);
-        m_tabBar->addTab(label);
+        const int idx = m_tabBar->addTab(label);
+        KeyBindingsRuntime::instance().bindTabAnchor(
+            QStringLiteral("RoomForm"),
+            QLatin1String(bindingName),
+            m_tabBar,
+            label,
+            [this, idx](const QString& formatted) {
+                if (m_tabBar) m_tabBar->setTabLabel(idx, formatted);
+            },
+            [this, idx]() {
+                return m_tabBar && m_tabBar->currentIndex() == idx;
+            },
+            [this, idx]() {
+                setActiveTab(idx);
+            });
     };
 
     auto* tabObjects = new QWidget();
     tabObjects->setMinimumSize(0, 434);
     buildObjectsTab(tabObjects);
-    addMultiRowTab(tr("&objects"), tabObjects);
+    addMultiRowTab("TabObjects", tr("&objects"), tabObjects);
 
     auto* tabSettings = new QWidget();
     tabSettings->setMinimumSize(0, 260);
     buildSettingsTab(tabSettings);
-    addMultiRowTab(tr("&settings"), tabSettings);
+    addMultiRowTab("TabSettings", tr("&settings"), tabSettings);
 
     auto* tabTiles = new QWidget();
     tabTiles->setMinimumSize(0, 430);
     buildTilesTab(tabTiles);
-    addMultiRowTab(tr("&tiles"), tabTiles);
+    addMultiRowTab("TabTiles", tr("&tiles"), tabTiles);
 
     auto* tabBgs = new QWidget();
     tabBgs->setMinimumSize(0, 386);
     buildBackgroundsTab(tabBgs);
-    addMultiRowTab(tr("&backgrounds"), tabBgs);
+    addMultiRowTab("TabBackgrounds", tr("&backgrounds"), tabBgs);
 
     auto* tabViews = new QWidget();
     tabViews->setMinimumSize(0, 422);
     buildViewsTab(tabViews);
-    addMultiRowTab(tr("&views"), tabViews);
+    addMultiRowTab("TabViews", tr("&views"), tabViews);
 
     if (m_profile.hasPhysics) {
         auto* tabPhys = new QWidget();
         tabPhys->setMinimumSize(0, 160);
         buildPhysicsTab(tabPhys);
-        addMultiRowTab(tr("p&hysics"), tabPhys);
+        addMultiRowTab("TabPhysics", tr("p&hysics"), tabPhys);
     }
 
     scroll->setWidget(tabContainer);
@@ -4357,6 +4546,24 @@ void RoomEditorForm::showInstanceContextMenu(const QPoint& globalPos, const QPoi
         }
     });
 
+    auto& kb = KeyBindingsRuntime::instance();
+    const QString formId = QStringLiteral("RoomForm");
+    kb.applyPopupAction(formId, QStringLiteral("ObjectDelete1"), actDel, QStringLiteral("D"), QKeySequence(Qt::ALT | Qt::Key_D));
+    kb.applyPopupAction(formId, QStringLiteral("ObjectDeleteAll1"), actDelAll, QStringLiteral("A"));
+    kb.applyPopupAction(formId, QStringLiteral("EditObject1"), actEditObj, QStringLiteral("E"));
+    kb.applyPopupAction(formId, QStringLiteral("ObjectCreationCode1"), actCode, QStringLiteral("C"));
+    kb.applyPopupAction(formId, QStringLiteral("InstanceProperties1"), actProps, QStringLiteral("I"));
+    kb.applyPopupAction(formId, QStringLiteral("ChangePosition1"), actPos, QStringLiteral("P"));
+    kb.applyPopupAction(formId, QStringLiteral("SnaptoGrid1"), actSnap, QStringLiteral("S"));
+    kb.applyPopupAction(formId, QStringLiteral("CopySelection1"), actCopy, QStringLiteral("O"));
+    kb.applyPopupAction(formId, QStringLiteral("PasteSelection1"), actPaste, QStringLiteral("V"));
+    kb.applyPopupAction(formId, QStringLiteral("ObjectSendtoBack1"), actBack, QStringLiteral("B"));
+    kb.applyPopupAction(formId, QStringLiteral("ObjectBringtoFront1"), actFront, QStringLiteral("F"));
+    kb.applyPopupAction(formId, QStringLiteral("ObjectLock1"), actLock, QStringLiteral("L"));
+    kb.applyPopupAction(formId, QStringLiteral("ObjectName1"), actRename, QStringLiteral("R"));
+    kb.applyPopupAction(formId, QStringLiteral("CopyInstanceName1"), actCopyName, QStringLiteral("y"));
+    KeyBindingsRuntime::ensureMenuAutoMnemonics(&menu);
+
     menu.exec(globalPos);
 }
 
@@ -4457,6 +4664,17 @@ void RoomEditorForm::showTileContextMenu(const QPoint& globalPos, const QPoint& 
             setDirty(true);
         }
     });
+
+    auto& kb = KeyBindingsRuntime::instance();
+    const QString formId = QStringLiteral("RoomForm");
+    kb.applyPopupAction(formId, QStringLiteral("TileDelete1"), actDel, QStringLiteral("D"));
+    kb.applyPopupAction(formId, QStringLiteral("TileDeleteAll1"), actDelAll, QStringLiteral("A"));
+    kb.applyPopupAction(formId, QStringLiteral("TileProperties1"), actProps, QStringLiteral("T"));
+    kb.applyPopupAction(formId, QStringLiteral("TileChangePosition2"), actPos, QStringLiteral("C"));
+    kb.applyPopupAction(formId, QStringLiteral("TileSnapToGrid1"), actSnap, QStringLiteral("S"));
+    kb.applyPopupAction(formId, QStringLiteral("TileLocked1"), actLock, QStringLiteral("L"));
+    kb.applyPopupAction(formId, QStringLiteral("RenameTileInstance1"), actRename, QStringLiteral("R"));
+    KeyBindingsRuntime::ensureMenuAutoMnemonics(&menu);
 
     menu.exec(globalPos);
 }

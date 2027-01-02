@@ -1,6 +1,7 @@
 #include "ui/editors/SpriteEditorForm.h"
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "ui/editors/ImageProcessing.h"
 #include "ui/editors/MaskEditorDialog.h"
 #include "ui/editors/SpriteStripEditorForm.h"
@@ -39,7 +40,9 @@ protected:
 // Interactive right preview canvas showing checkerboard + subimage + draggable origin crosshair
 class SpriteEditorForm::SpritePreviewCanvas : public QWidget {
 public:
-    explicit SpritePreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {}
+    explicit SpritePreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
+        setFocusPolicy(Qt::ClickFocus);
+    }
 
     void setPreview(const QImage& img, int ox, int oy) {
         m_img = img;
@@ -335,6 +338,7 @@ SpriteEditorForm::SpriteEditorForm(const QString& resourceKey,
     });
 
     refreshUiFromWorking();
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("SpriteForm"), this);
 }
 
 QSize SpriteEditorForm::sizeHint() const {

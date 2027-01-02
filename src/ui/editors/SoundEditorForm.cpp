@@ -3,6 +3,7 @@
 #include "compiler/assets/MiniaudioConfig.h"
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 
 #include <vorbis/vorbisfile.h>
 
@@ -223,6 +224,7 @@ SoundEditorForm::SoundEditorForm(const QString& resourceKey,
     }
 
     refreshUiFromWorking();
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("SoundForm"), this);
 }
 
 SoundEditorForm::~SoundEditorForm() {

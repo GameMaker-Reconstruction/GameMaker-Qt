@@ -2,6 +2,7 @@
 #include "skin/VclWindowFrame.h"
 #include "skin/SkinManager.h"
 #include "ui/code/CodeEditorWidget.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 
 #include <QComboBox>
 #include <QFile>
@@ -233,6 +234,7 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     });
     setDirty(false);
     onUpdateCursorStatus();
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("ShaderForm"), this);
 }
 
 CodeEditorWidget* ShaderEditorForm::currentEditor() const {

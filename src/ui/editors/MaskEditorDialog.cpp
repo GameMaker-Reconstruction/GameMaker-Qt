@@ -1,5 +1,6 @@
 #include "ui/editors/MaskEditorDialog.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 #include "skin/VclWindowFrame.h"
 #include "ui/editors/ImageProcessing.h"
 
@@ -286,6 +287,7 @@ MaskEditorDialog::MaskEditorDialog(const SpriteResource& sprite, QWidget* parent
     connect(okBtn, &QPushButton::clicked, this, &QDialog::accept);
 
     refreshFieldsAndPreview();
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("MaskForm"), this);
 }
 
 void MaskEditorDialog::applyManualBBoxFromEdits() {

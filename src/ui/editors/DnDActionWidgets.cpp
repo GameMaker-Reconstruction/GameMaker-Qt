@@ -1,6 +1,8 @@
 #include "ui/editors/DnDActionWidgets.h"
+#include "core/KeyBindingsManager.h"
 #include "skin/GmProxyStyle.h"
 #include "skin/SkinManager.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 
 #include <QApplication>
 #include <QDataStream>
@@ -1023,7 +1025,17 @@ void ActionListWidget::dropEvent(QDropEvent* event) {
 }
 
 void ActionListWidget::keyPressEvent(QKeyEvent* event) {
-    if (event->key() == Qt::Key_Delete) {
+    const Qt::KeyboardModifiers cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+    const QKeySequence pressed(QKeyCombination(cleanMods, static_cast<Qt::Key>(event->key())));
+    const auto& kb = KeyBindingsManager::instance();
+    const QString formId = QStringLiteral("ObjectForm");
+
+    auto matchKey = [&](const char* name, const QKeySequence& fallback) {
+        const QKeySequence seq = kb.keySequence(formId, QLatin1String(name), fallback);
+        return !seq.isEmpty() && seq == pressed;
+    };
+
+    if (matchKey("Delete1", QKeySequence(Qt::Key_Delete))) {
         QList<int> rows;
         for (const auto* it : selectedItems()) rows.append(row(it));
         std::sort(rows.begin(), rows.end(), std::greater<int>());
@@ -1034,6 +1046,46 @@ void ActionListWidget::keyPressEvent(QKeyEvent* event) {
             refreshDisplay();
             emit actionsChanged();
         }
+        return;
+    }
+    if (matchKey("Cut1", QKeySequence::Cut)) {
+        if (!selectedItems().isEmpty()) {
+            s_clipboard.clear();
+            QList<int> rows;
+            for (const auto* it : selectedItems()) rows.append(row(it));
+            std::sort(rows.begin(), rows.end());
+            for (int r : rows) s_clipboard.append(m_actions[r]);
+            std::sort(rows.begin(), rows.end(), std::greater<int>());
+            for (int r : rows) m_actions.removeAt(r);
+            refreshDisplay();
+            emit actionsChanged();
+        }
+        return;
+    }
+    if (matchKey("Copy1", QKeySequence::Copy)) {
+        if (!selectedItems().isEmpty()) {
+            s_clipboard.clear();
+            QList<int> rows;
+            for (const auto* it : selectedItems()) rows.append(row(it));
+            std::sort(rows.begin(), rows.end());
+            for (int r : rows) s_clipboard.append(m_actions[r]);
+        }
+        return;
+    }
+    if (matchKey("Paste1", QKeySequence::Paste)) {
+        if (!s_clipboard.isEmpty()) {
+            const int cur = currentRow();
+            int ins = (cur >= 0) ? cur + 1 : m_actions.size();
+            for (const auto& a : s_clipboard) {
+                m_actions.insert(ins++, a);
+            }
+            refreshDisplay();
+            emit actionsChanged();
+        }
+        return;
+    }
+    if (matchKey("SelectAll1", QKeySequence::SelectAll)) {
+        selectAll();
         return;
     }
     QListWidget::keyPressEvent(event);
@@ -1097,8 +1149,19 @@ void ActionListWidget::onContextMenu(const QPoint& pos) {
     });
 
     menu.addSeparator();
-    menu.addAction(tr("Select All"), this, &QListWidget::selectAll);
-    menu.addAction(tr("Clear"), this, &ActionListWidget::clearAllActions);
+    QAction* selAllAct = menu.addAction(tr("Select All"), this, &QListWidget::selectAll);
+    QAction* clearAct = menu.addAction(tr("Clear"), this, &ActionListWidget::clearAllActions);
+
+    auto& kb = KeyBindingsRuntime::instance();
+    const QString formId = QStringLiteral("ObjectForm");
+    kb.applyPopupAction(formId, QStringLiteral("EditProperties1"), editAct, QStringLiteral("E"));
+    kb.applyPopupAction(formId, QStringLiteral("Cut1"), cutAct, QStringLiteral("u"), QKeySequence::Cut);
+    kb.applyPopupAction(formId, QStringLiteral("Copy1"), copyAct, QStringLiteral("C"), QKeySequence::Copy);
+    kb.applyPopupAction(formId, QStringLiteral("Paste1"), pasteAct, QStringLiteral("P"), QKeySequence::Paste);
+    kb.applyPopupAction(formId, QStringLiteral("Delete1"), delAct, QStringLiteral("D"), QKeySequence::Delete);
+    kb.applyPopupAction(formId, QStringLiteral("SelectAll1"), selAllAct, QStringLiteral("A"), QKeySequence::SelectAll);
+    kb.applyPopupAction(formId, QStringLiteral("Clear1"), clearAct, QStringLiteral("l"));
+    KeyBindingsRuntime::ensureMenuAutoMnemonics(&menu);
 
     menu.exec(viewport()->mapToGlobal(pos));
 }

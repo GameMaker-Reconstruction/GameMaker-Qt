@@ -82,6 +82,8 @@ add_library(gmide_core STATIC
     src/core/AppSettings.cpp
     src/core/Gm8ExtensionManager.h
     src/core/Gm8ExtensionManager.cpp
+    src/core/KeyBindingsManager.h
+    src/core/KeyBindingsManager.cpp
     src/core/LocalizationManager.h
     src/core/LocalizationManager.cpp
     src/core/ProjectDialect.h
@@ -381,6 +383,10 @@ add_library(gmide_ui STATIC
     src/ui/main/MainWindow.cpp
     src/ui/dialogs/PreferencesDialog.h
     src/ui/dialogs/PreferencesDialog.cpp
+    src/ui/dialogs/KeyBindingsRuntime.h
+    src/ui/dialogs/KeyBindingsRuntime.cpp
+    src/ui/dialogs/KeyBindingsDialog.h
+    src/ui/dialogs/KeyBindingsDialog.cpp
     src/ui/dialogs/ConfigManagerDialog.h
     src/ui/dialogs/ConfigManagerDialog.cpp
     src/ui/dialogs/ProgressDialog.h

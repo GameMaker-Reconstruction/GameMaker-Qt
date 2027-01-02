@@ -2,6 +2,7 @@
 #include "formats/FontAtlasBaker.h"
 #include "skin/SkinManager.h"
 #include "skin/VclWindowFrame.h"
+#include "ui/dialogs/KeyBindingsRuntime.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -294,6 +295,7 @@ FontEditorForm::FontEditorForm(const QString& resourceKey,
 
     refreshRangeList();
     refreshFontPreview();
+    KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("FontForm"), this);
 }
 
 void FontEditorForm::buildGmsLayout() {

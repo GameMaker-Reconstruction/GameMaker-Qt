@@ -433,7 +433,52 @@ void KeyBindingsRuntime::refreshAllBindings() {
 }
 
 bool KeyBindingsRuntime::eventFilter(QObject* watched, QEvent* event) {
-    if (event->type() == QEvent::KeyPress) {
+    if (event->type() == QEvent::ShortcutOverride) {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            auto* ke = static_cast<QKeyEvent*>(event);
+            const Qt::KeyboardModifiers mods = ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+            // Suppress parent window single-key QShortcuts (e.g. RoomEditorForm 'C', 'F', 'M')
+            // while a QMenu popup is open so QMenu receives the key for its '&' mnemonics.
+            if (mods == Qt::NoModifier) {
+                const int k = ke->key();
+                if ((k >= Qt::Key_A && k <= Qt::Key_Z) ||
+                    (k >= Qt::Key_0 && k <= Qt::Key_9) ||
+                    (ke->text().size() == 1 && ke->text()[0].isLetterOrNumber())) {
+                    ke->accept();
+                    return true;
+                }
+            } else {
+                // If the open popup menu has an enabled action matching this modified shortcut
+                // (e.g. Alt+D for Delete), accept ShortcutOverride and invoke it cleanly from KeyPress.
+                const Qt::KeyboardModifiers allMods =
+                    ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+                const QKeySequence pressed(QKeyCombination(allMods, static_cast<Qt::Key>(ke->key())));
+                for (QAction* act : menu->actions()) {
+                    if (act && act->isEnabled() && !act->shortcut().isEmpty() && act->shortcut() == pressed) {
+                        ke->accept();
+                        return true;
+                    }
+                }
+            }
+        }
+    } else if (event->type() == QEvent::KeyPress) {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            auto* ke = static_cast<QKeyEvent*>(event);
+            const Qt::KeyboardModifiers mods = ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+            if (mods != Qt::NoModifier && watched == menu) {
+                const Qt::KeyboardModifiers allMods =
+                    ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+                const QKeySequence pressed(QKeyCombination(allMods, static_cast<Qt::Key>(ke->key())));
+                for (QAction* act : menu->actions()) {
+                    if (act && act->isEnabled() && !act->shortcut().isEmpty() && act->shortcut() == pressed) {
+                        menu->close();
+                        act->trigger();
+                        ke->accept();
+                        return true;
+                    }
+                }
+            }
+        }
         if (handleMnemonicKeyPress(watched, event)) {
             return true;
         }

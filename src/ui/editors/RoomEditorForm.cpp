@@ -4556,7 +4556,7 @@ void RoomEditorForm::showInstanceContextMenu(const QPoint& globalPos, const QPoi
     kb.applyPopupAction(formId, QStringLiteral("ChangePosition1"), actPos, QStringLiteral("P"));
     kb.applyPopupAction(formId, QStringLiteral("SnaptoGrid1"), actSnap, QStringLiteral("S"));
     kb.applyPopupAction(formId, QStringLiteral("CopySelection1"), actCopy, QStringLiteral("O"));
-    kb.applyPopupAction(formId, QStringLiteral("PasteSelection1"), actPaste, QStringLiteral("V"));
+    kb.applyPopupAction(formId, QStringLiteral("PasteSelection1"), actPaste, QStringLiteral("T"));
     kb.applyPopupAction(formId, QStringLiteral("ObjectSendtoBack1"), actBack, QStringLiteral("B"));
     kb.applyPopupAction(formId, QStringLiteral("ObjectBringtoFront1"), actFront, QStringLiteral("F"));
     kb.applyPopupAction(formId, QStringLiteral("ObjectLock1"), actLock, QStringLiteral("L"));

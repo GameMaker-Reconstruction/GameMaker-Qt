@@ -23,6 +23,7 @@
 #include "ui/editors/FontEditorForm.h"
 #include "ui/editors/GameInfoEditorForm.h"
 #include "ui/editors/GlobalGameSettingsDialog.h"
+#include "ui/editors/ImageProcessing.h"
 #include "ui/editors/IncludedFileEditorForm.h"
 #include "ui/editors/MacrosEditorDialog.h"
 #include "ui/editors/ObjectEditorForm.h"
@@ -2874,26 +2875,14 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
                 continue;
             }
 
-            QVector<QImage> frames;
-            QImageReader reader(filePath);
-            if (reader.supportsAnimation() && reader.imageCount() > 1) {
-                for (int i = 0; i < reader.imageCount(); ++i) {
-                    QImage img = reader.read();
-                    if (!img.isNull()) frames.append(img.convertToFormat(QImage::Format_ARGB32));
-                }
-            }
-            if (frames.isEmpty()) {
-                QImage single(filePath);
-                if (!single.isNull()) frames.append(single.convertToFormat(QImage::Format_ARGB32));
-            }
-            if (frames.isEmpty()) continue;
-
             if (chosen == ResourceCategory::Backgrounds) {
+                QImage single(filePath);
+                if (single.isNull()) continue;
                 const QString name = uniqueNameFromBase(ResourceCategory::Backgrounds,
                                                         sanitizeIdent(fi.completeBaseName(), QStringLiteral("bg_")));
                 const QString created = m_project.createResource(ResourceCategory::Backgrounds, name);
                 if (auto* bg = m_project.backgrounds.findByName(created)) {
-                    bg->image = frames.first();
+                    bg->image = single.convertToFormat(QImage::Format_ARGB32);
                 }
                 QTreeWidgetItem* dest = (targetCategory == ResourceCategory::Backgrounds) ? targetGroup : nullptr;
                 m_resourceTree->addResourceItem(ResourceCategory::Backgrounds, created, dest);
@@ -2905,8 +2894,12 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
                 importedResources.append({ResourceCategory::Backgrounds, created});
                 m_compileForm->appendCompileLine(tr("Imported background '%1' from %2.").arg(created, fi.fileName()));
             } else {
+                QString cleanBase;
+                const QVector<QImage> frames = loadSpriteFramesFromFile(filePath, &cleanBase);
+                if (frames.isEmpty()) continue;
                 const QString name = uniqueNameFromBase(ResourceCategory::Sprites,
-                                                        sanitizeIdent(fi.completeBaseName(), QStringLiteral("spr_")));
+                                                        sanitizeIdent(cleanBase.isEmpty() ? fi.completeBaseName() : cleanBase,
+                                                                      QStringLiteral("spr_")));
                 const QString created = m_project.createResource(ResourceCategory::Sprites, name);
                 if (auto* sp = m_project.sprites.findByName(created)) {
                     sp->frames = frames;

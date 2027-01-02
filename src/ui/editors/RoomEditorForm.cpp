@@ -683,6 +683,28 @@ RoomControlsDialog::RoomControlsDialog(QWidget* parent)
     }
 }
 
+static void drawXorFrame(QPainter& p, const QRect& outer, int thickness) {
+    if (!outer.isValid() || outer.width() <= 0 || outer.height() <= 0 || thickness <= 0) return;
+    const int t = qMin(thickness, qMin(outer.width(), outer.height()));
+    const int x = outer.left();
+    const int y = outer.top();
+    const int w = outer.width();
+    const int h = outer.height();
+
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
+    if (2 * t >= w || 2 * t >= h) {
+        p.fillRect(outer, Qt::white);
+    } else {
+        p.fillRect(x, y, w, t, Qt::white);
+        p.fillRect(x, y + h - t, w, t, Qt::white);
+        p.fillRect(x, y + t, t, h - 2 * t, Qt::white);
+        p.fillRect(x + w - t, y + t, t, h - 2 * t, Qt::white);
+    }
+    p.restore();
+}
+
 // ============================================================================
 // Exact Win32 TCS_MULTILINE + VCLSkin TabBar:
 //   - Dynamically wraps into 1..N rows based on available width
@@ -1042,12 +1064,12 @@ protected:
             }
         }
 
-        // Draw active tile selection rectangle
+        // Draw active tile selection rectangle (exact GMS 1.4 sub_7D993C: 3px pmXor clWhite bsClear)
         if (m_sel.isValid()) {
-            p.setPen(QPen(Qt::black, 1));
-            p.drawRect(m_sel.adjusted(0, 0, -1, -1));
-            p.setPen(QPen(Qt::white, 1, Qt::DashLine));
-            p.drawRect(m_sel.adjusted(0, 0, -1, -1));
+            p.save();
+            p.setClipRect(0, 0, m_bg->image.width(), m_bg->image.height());
+            drawXorFrame(p, m_sel.adjusted(-1, -1, 1, 1), 3);
+            p.restore();
         }
     }
 
@@ -1274,8 +1296,8 @@ protected:
             const double vh = vp.height() / z;
             if (vx > 0.5 || vy > 0.5 || vx + vw < rw - 0.5 || vy + vh < rh - 0.5) {
                 const QRectF vr(r.left() + vx * sx, r.top() + vy * sy, vw * sx, vh * sy);
-                p.setPen(QPen(Qt::white, 1));
-                p.drawRect(vr.intersected(r));
+                // Exact GMS 1.4 sub_7E58F8: 2px pmXor clWhite bsClear viewport rectangle
+                drawXorFrame(p, vr.intersected(r).toAlignedRect(), 2);
             }
         }
     }
@@ -1455,28 +1477,34 @@ protected:
         const QPointF s1 = roomToWidget(worldCorners[1]);
         const QPointF s2 = roomToWidget(worldCorners[2]);
         const QPointF s3 = roomToWidget(worldCorners[3]);
-        const QPolygonF poly({s0, s1, s3, s2});
+        const QPoint p0(qRound(s0.x()), qRound(s0.y()));
+        const QPoint p1(qRound(s1.x()), qRound(s1.y()));
+        const QPoint p2(qRound(s2.x()), qRound(s2.y()));
+        const QPoint p3(qRound(s3.x()), qRound(s3.y()));
+        const QPolygon poly({p0, p1, p3, p2});
 
-        const QColor lineCol = locked ? QColor(255, 72, 72) : QColor(255, 255, 255);
         p.save();
         p.setRenderHint(QPainter::Antialiasing, false);
-        // Subtle dark halo behind the 1px white box for contrast on light backgrounds
-        p.setPen(QPen(QColor(0, 0, 0, 160), 3));
         p.setBrush(Qt::NoBrush);
-        p.drawPolygon(poly);
-        p.setPen(QPen(lineCol, 1));
-        p.drawPolygon(poly);
+        if (locked) {
+            QPen pen(QColor(255, 72, 72), 0);
+            pen.setCosmetic(true);
+            p.setPen(pen);
+            p.drawPolygon(poly);
+        } else {
+            // Exact GMS 1.4 TRoomForm (sub_7DE724): 1px cosmetic pmXor + clWhite + bsClear
+            p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
+            QPen pen(Qt::white, 0);
+            pen.setCosmetic(true);
+            p.setPen(pen);
+            p.drawPolygon(poly);
 
-        // Exact GMS 1.4 7x7 hollow white-bordered corner handles centered on each corner
-        if (showHandles) {
-            const QPointF pts[4] = {s0, s1, s2, s3};
-            for (const QPointF& pt : pts) {
-                const int cx = qRound(pt.x());
-                const int cy = qRound(pt.y());
-                p.fillRect(QRect(cx - 2, cy - 2, 5, 5), QColor(0, 0, 0, 200));
-                p.setPen(QPen(lineCol, 1));
-                p.setBrush(Qt::NoBrush);
-                p.drawRect(QRect(cx - 3, cy - 3, 6, 6));
+            // Exact GMS 1.4 hollow 8x8 corner handles: Rectangle(cx-4, cy-4, cx+4, cy+4)
+            if (showHandles) {
+                const QPoint pts[4] = {p0, p1, p2, p3};
+                for (const QPoint& pt : pts) {
+                    p.drawRect(QRect(pt.x() - 4, pt.y() - 4, 7, 7));
+                }
             }
         }
         p.restore();
@@ -1530,10 +1558,10 @@ protected:
         if (checkerTile.isNull()) {
             checkerTile = QPixmap(32, 32);
             QPainter cp(&checkerTile);
-            cp.fillRect(0, 0, 16, 16, QColor(176, 176, 176));
-            cp.fillRect(16, 16, 16, 16, QColor(176, 176, 176));
-            cp.fillRect(16, 0, 16, 16, QColor(128, 128, 128));
-            cp.fillRect(0, 16, 16, 16, QColor(128, 128, 128));
+            cp.fillRect(0, 0, 16, 16, QColor(170, 170, 170));
+            cp.fillRect(16, 16, 16, 16, QColor(170, 170, 170));
+            cp.fillRect(16, 0, 16, 16, QColor(119, 119, 119));
+            cp.fillRect(0, 16, 16, 16, QColor(119, 119, 119));
         }
         p.drawTiledPixmap(rect(), checkerTile);
 
@@ -1666,29 +1694,75 @@ protected:
             p.restore();
         }
 
-        // 4. Grid (rectangular or isometric) - authentic high-contrast XOR/Difference lines matching GMS 1.4
+        // 4. Grid (rectangular or isometric) - exact GMS 1.4 TRoomForm (pmXor + clWhite, 1px unscaled)
+        // Each line bitwise-inverts destination RGB (dst ^ 0xFFFFFF), so horizontal/vertical crossings
+        // XOR twice and restore the underlying pixel ("hollow" intersections).
         if (m_owner->m_showGrid) {
-            const int hs = qMax(2, m_owner->m_room.hSnap);
-            const int vs = qMax(2, m_owner->m_room.vSnap);
-            p.save();
-            p.setCompositionMode(QPainter::CompositionMode_Difference);
-            p.setPen(QPen(QColor(180, 180, 180), 0));
-            if (m_owner->m_room.isometric) {
-                p.setClipRect(0, 0, rw, rh);
-                const double slope = double(vs) / double(hs);
-                for (int y = -rh; y <= rh * 2; y += vs) {
-                    p.drawLine(QPointF(0, y), QPointF(rw, y + rw * slope));
-                    p.drawLine(QPointF(0, y), QPointF(rw, y - rw * slope));
-                }
-            } else {
-                for (int x = hs; x < rw; x += hs) {
-                    p.drawLine(x, 0, x, rh);
-                }
-                for (int y = vs; y < rh; y += vs) {
-                    p.drawLine(0, y, rw, y);
+            const int hs = qMax(1, m_owner->m_room.hSnap);
+            const int vs = qMax(1, m_owner->m_room.vSnap);
+            const double stepX = double(hs) * z;
+            const double stepY = double(vs) * z;
+            if (qRound(stepX) >= 8 && qRound(stepY) >= 8) {
+                const QTransform worldToScreen = p.transform();
+                const int rx0 = qRound(worldToScreen.dx());
+                const int ry0 = qRound(worldToScreen.dy());
+                const int rx1 = qRound(worldToScreen.dx() + double(rw) * z);
+                const int ry1 = qRound(worldToScreen.dy() + double(rh) * z);
+                const QRect visRect = QRect(rx0, ry0, rx1 - rx0, ry1 - ry0).intersected(rect());
+                if (!visRect.isEmpty()) {
+                    const int vx0 = visRect.left();
+                    const int vx1 = visRect.left() + visRect.width();
+                    const int vy0 = visRect.top();
+                    const int vy1 = visRect.top() + visRect.height();
+
+                    p.save();
+                    p.resetTransform();
+                    p.setRenderHint(QPainter::Antialiasing, false);
+                    p.setClipRect(visRect);
+                    p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
+                    QPen gridPen(Qt::white, 0);
+                    gridPen.setCosmetic(true);
+                    p.setPen(gridPen);
+
+                    if (m_owner->m_room.isometric) {
+                        const double slope = stepY / stepX;
+                        const int kSlashMin = int(std::floor((double(vy0 - ry0) + slope * double(vx0 - rx0)) / stepY - 0.5)) - 1;
+                        const int kSlashMax = int(std::ceil((double(vy1 - ry0) + slope * double(vx1 - rx0)) / stepY - 0.5)) + 1;
+                        for (int k = kSlashMin; k <= kSlashMax; ++k) {
+                            const double yAtRx0 = double(ry0) + (double(k) + 0.5) * stepY;
+                            const double y0 = yAtRx0 - slope * double(vx0 - rx0);
+                            const double y1 = yAtRx0 - slope * double(vx1 - rx0);
+                            p.drawLine(QPointF(vx0, y0), QPointF(vx1, y1));
+                        }
+                        const int kBackMin = int(std::floor((double(vy0 - ry0) - slope * double(vx1 - rx0)) / stepY - 0.5)) - 1;
+                        const int kBackMax = int(std::ceil((double(vy1 - ry0) - slope * double(vx0 - rx0)) / stepY - 0.5)) + 1;
+                        for (int k = kBackMin; k <= kBackMax; ++k) {
+                            const double yAtRx0 = double(ry0) + (double(k) + 0.5) * stepY;
+                            const double y0 = yAtRx0 + slope * double(vx0 - rx0);
+                            const double y1 = yAtRx0 + slope * double(vx1 - rx0);
+                            p.drawLine(QPointF(vx0, y0), QPointF(vx1, y1));
+                        }
+                    } else {
+                        const int kyStart = qMax(0, int(std::floor(double(vy0 - ry0) / stepY)) - 1);
+                        for (int ky = kyStart;; ++ky) {
+                            const int sy = ry0 + qRound(double(ky) * stepY);
+                            if (sy >= vy1) break;
+                            if (sy >= vy0) {
+                                p.drawLine(vx0, sy, vx1, sy);
+                            }
+                        }
+                        const int kxStart = qMax(0, int(std::floor(double(vx0 - rx0) / stepX)) - 1);
+                        for (int kx = kxStart;; ++kx) {
+                            const int sx = rx0 + qRound(double(kx) * stepX);
+                            if (sx >= vx1) break;
+                            if (sx >= vx0) {
+                                p.drawLine(sx, vy0, sx, vy1);
+                            }
+                        }
+                    }
+                    p.restore();
                 }
             }
-            p.restore();
         }
 
         // 4.5. Placement ghost preview (objects tab / tiles tab)
@@ -1722,18 +1796,28 @@ protected:
             }
         }
 
-        // 5. Views overlay
+        // 5. Views overlay (exact GMS 1.4 sub_7DFFBC: 3px solid black outer + 1px solid white inner)
         if (m_owner->m_showViews && m_owner->m_room.enableViews) {
+            p.save();
+            p.setRenderHint(QPainter::Antialiasing, false);
+            p.setBrush(Qt::NoBrush);
+            QPen blackPen(Qt::black, 3);
+            blackPen.setCosmetic(true);
+            p.setPen(blackPen);
             for (int i = 0; i < 8; ++i) {
                 const auto& v = m_owner->m_room.views[i];
                 if (!v.visible) continue;
-                const QRect vr(v.xView, v.yView, v.wView, v.hView);
-                p.setPen(QPen(Qt::black, 2.0 / z));
-                p.setBrush(Qt::NoBrush);
-                p.drawRect(vr);
-                p.setPen(QPen(QColor(255, 255, 255), 1.0 / z, Qt::DashLine));
-                p.drawRect(vr);
+                p.drawRect(QRect(v.xView, v.yView, v.wView, v.hView));
             }
+            QPen whitePen(Qt::white, 1);
+            whitePen.setCosmetic(true);
+            p.setPen(whitePen);
+            for (int i = 0; i < 8; ++i) {
+                const auto& v = m_owner->m_room.views[i];
+                if (!v.visible) continue;
+                p.drawRect(QRect(v.xView, v.yView, v.wView, v.hView));
+            }
+            p.restore();
         }
 
         // 7. Marquee multi-select box
@@ -1743,11 +1827,6 @@ protected:
             p.setBrush(QColor(0, 160, 255, 40));
             p.drawRect(mr);
         }
-
-        // Room boundary border
-        p.setPen(QPen(Qt::black, 1.0 / z));
-        p.setBrush(Qt::NoBrush);
-        p.drawRect(0, 0, rw, rh);
 
         p.restore();
 

@@ -672,10 +672,10 @@ void SpriteStripEditorForm::onCreateFromFile() {
         this, tr("Create Sprite from File"), QString(),
         tr("Images (*.png *.bmp *.gif *.jpg *.jpeg);;All Files (*.*)"));
     if (path.isEmpty()) return;
-    QImage img(path);
-    if (img.isNull()) return;
+    const QVector<QImage> loaded = loadSpriteFramesFromFile(path);
+    if (loaded.isEmpty()) return;
     pushUndo();
-    m_frames = {img.convertToFormat(QImage::Format_ARGB32)};
+    m_frames = loaded;
     m_dirty = true;
     rebuildImageGrid(0);
 }
@@ -685,30 +685,26 @@ void SpriteStripEditorForm::onAddFromFile() {
         this, tr("Add Sprite from File"), QString(),
         tr("Images (*.png *.bmp *.gif *.jpg *.jpeg);;All Files (*.*)"));
     if (path.isEmpty()) return;
-    QImage img(path);
-    if (img.isNull()) return;
+    const QVector<QImage> loaded = loadSpriteFramesFromFile(path);
+    if (loaded.isEmpty()) return;
     pushUndo();
-    QImage f = img.convertToFormat(QImage::Format_ARGB32);
-    if (!m_frames.isEmpty() && f.size() != m_frames.first().size()) {
-        f = ImageOps::resizeCanvas(f, m_frames.first().width(), m_frames.first().height(), 7);
+    for (QImage f : loaded) {
+        if (!m_frames.isEmpty() && f.size() != m_frames.first().size()) {
+            f = ImageOps::resizeCanvas(f, m_frames.first().width(), m_frames.first().height(), 7);
+        }
+        m_frames.append(f);
     }
-    m_frames.append(f);
     m_dirty = true;
     rebuildImageGrid(m_frames.size() - 1);
 }
 
 void SpriteStripEditorForm::onSaveStripPng() {
     if (m_frames.isEmpty()) return;
-    const QString path = QFileDialog::getSaveFileName(this, tr("Save Strip as PNG"), m_spriteName + QStringLiteral("_strip.png"), tr("PNG Images (*.png)"));
-    if (path.isEmpty()) return;
-    const int w = m_frames.first().width(), h = m_frames.first().height();
-    QImage strip(w * m_frames.size(), h, QImage::Format_ARGB32);
-    strip.fill(Qt::transparent);
-    QPainter p(&strip);
-    for (int i = 0; i < m_frames.size(); ++i) {
-        p.drawImage(i * w, 0, m_frames[i]);
-    }
-    strip.save(path, "PNG");
+    const QString defName = defaultSpriteStripFileName(m_spriteName, m_frames.size());
+    const QString chosen = QFileDialog::getSaveFileName(this, tr("Save Strip as PNG"), defName, tr("PNG Images (*.png)"));
+    if (chosen.isEmpty()) return;
+    const QString path = normalizeSpriteStripSavePath(chosen, m_frames.size());
+    saveSpriteStripPng(path, m_frames);
 }
 
 void SpriteStripEditorForm::onCreateFromStrip() {

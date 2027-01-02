@@ -387,12 +387,12 @@ void SpriteEditorForm::onLoadSprite() {
         this, tr("Load Sprite"), QString(),
         tr("Images (*.png *.bmp *.gif *.jpg *.jpeg);;All Files (*.*)"));
     if (path.isEmpty()) return;
-    QImage img(path);
-    if (img.isNull()) {
+    const QVector<QImage> loaded = loadSpriteFramesFromFile(path);
+    if (loaded.isEmpty()) {
         VclMessageBox::warning(this, tr("Load Sprite"), tr("Failed to load image file."));
         return;
     }
-    m_working.frames = {img.convertToFormat(QImage::Format_ARGB32)};
+    m_working.frames = loaded;
     m_showFrame = 0;
     if (m_working.bboxMode == 0) {
         const QRect r = computeSpriteAutoBBox(m_working);
@@ -407,20 +407,13 @@ void SpriteEditorForm::onLoadSprite() {
 
 void SpriteEditorForm::onSaveSprite() {
     if (m_working.frames.isEmpty()) return;
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("Save Sprite"), m_working.name + QStringLiteral(".png"),
+    const QString defName = defaultSpriteStripFileName(m_working.name, m_working.frames.size());
+    const QString chosen = QFileDialog::getSaveFileName(
+        this, tr("Save Sprite"), defName,
         tr("PNG Images (*.png)"));
-    if (path.isEmpty()) return;
-    if (m_working.frames.size() == 1) {
-        m_working.frames.first().save(path, "PNG");
-    } else {
-        const int w = m_working.width(), h = m_working.height();
-        QImage strip(w * m_working.frames.size(), h, QImage::Format_ARGB32);
-        strip.fill(Qt::transparent);
-        QPainter p(&strip);
-        for (int i = 0; i < m_working.frames.size(); ++i) p.drawImage(i * w, 0, m_working.frames[i]);
-        strip.save(path, "PNG");
-    }
+    if (chosen.isEmpty()) return;
+    const QString path = normalizeSpriteStripSavePath(chosen, m_working.frames.size());
+    saveSpriteStripPng(path, m_working.frames);
 }
 
 void SpriteEditorForm::onEditSprite() {

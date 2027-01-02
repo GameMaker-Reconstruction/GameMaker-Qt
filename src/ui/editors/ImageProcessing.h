@@ -48,6 +48,17 @@ QRect computeSpriteAutoBBox(const SpriteResource& sprite, int frameIndex = -1);
 // Renders a sprite frame with darkened collision mask overlay (for TMaskForm)
 QImage renderSpriteMaskPreview(const SpriteResource& sprite, int frameIndex, bool showMask);
 
+// GameMaker _stripN sprite file helpers (exact GMS 1.4 / GM8 load & save rules):
+//  - Load: loads animated GIF frames or automatically slices horizontally into N frames when
+//    the filename ends with _stripN (case-insensitive); optionally returns base name
+//    with the _stripN suffix removed.
+//  - Save: suggests "<name>_stripN.png" when N > 1 ("<name>.png" for N == 1), ensures multi-frame
+//    save paths carry "_stripN", and stitches frames horizontally into a PNG strip.
+QVector<QImage> loadSpriteFramesFromFile(const QString& filePath, QString* cleanBaseNameOut = nullptr);
+QString defaultSpriteStripFileName(const QString& spriteName, int frameCount);
+QString normalizeSpriteStripSavePath(const QString& chosenPath, int frameCount);
+bool saveSpriteStripPng(const QString& filePath, const QVector<QImage>& frames);
+
 namespace ImageOps {
 
 // Anchor index matching Delphi TResizeDialog Corner1..Corner9:

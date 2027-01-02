@@ -6,7 +6,10 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QDir>
+#include <QFileInfo>
 #include <QGroupBox>
+#include <QImageReader>
 #include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
@@ -15,6 +18,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QRegularExpression>
 #include <QSpinBox>
 #include <QToolButton>
 #include <QTransform>
@@ -181,6 +185,118 @@ QImage renderSpriteMaskPreview(const SpriteResource& sprite, int frameIndex, boo
         }
     }
     return out;
+}
+
+QVector<QImage> loadSpriteFramesFromFile(const QString& filePath, QString* cleanBaseNameOut) {
+    const QFileInfo fi(filePath);
+    const QString base = fi.completeBaseName();
+
+    // Parse trailing "_stripN" (case-insensitive, N >= 1, exact GMS 1.4 / GM8 convention)
+    static const QRegularExpression kStripRe(QStringLiteral("_strip(\\d+)$"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    int stripCount = 0;
+    QString cleanBase = base;
+    const QRegularExpressionMatch m = kStripRe.match(base);
+    if (m.hasMatch()) {
+        bool ok = false;
+        const int n = m.captured(1).toInt(&ok);
+        if (ok && n >= 1) {
+            stripCount = n;
+            const QString prefix = base.left(m.capturedStart());
+            if (!prefix.isEmpty()) {
+                cleanBase = prefix;
+            }
+        }
+    }
+    if (cleanBaseNameOut) {
+        *cleanBaseNameOut = cleanBase;
+    }
+
+    // 1. Multi-frame animated image (e.g. animated GIF)
+    QVector<QImage> frames;
+    QImageReader reader(filePath);
+    if (reader.supportsAnimation() && reader.imageCount() > 1) {
+        for (int i = 0; i < reader.imageCount(); ++i) {
+            QImage img = reader.read();
+            if (!img.isNull()) {
+                frames.append(img.convertToFormat(QImage::Format_ARGB32));
+            }
+        }
+        if (!frames.isEmpty()) {
+            return frames;
+        }
+    }
+
+    // 2. Standard image, with automatic horizontal slicing when stripN (N > 1) is present
+    QImage raw(filePath);
+    if (raw.isNull()) {
+        return {};
+    }
+    const QImage img = raw.convertToFormat(QImage::Format_ARGB32);
+    if (stripCount > 1 && img.width() >= stripCount) {
+        const int frameW = img.width() / stripCount;
+        const int frameH = img.height();
+        frames.reserve(stripCount);
+        for (int i = 0; i < stripCount; ++i) {
+            frames.append(img.copy(i * frameW, 0, frameW, frameH));
+        }
+        return frames;
+    }
+    return {img};
+}
+
+QString defaultSpriteStripFileName(const QString& spriteName, int frameCount) {
+    QString clean = spriteName.trimmed();
+    if (clean.isEmpty()) {
+        clean = QStringLiteral("sprite");
+    }
+    static const QRegularExpression kStripRe(QStringLiteral("_strip\\d+$"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = kStripRe.match(clean);
+    if (m.hasMatch() && m.capturedStart() > 0) {
+        clean = clean.left(m.capturedStart());
+    }
+    if (frameCount > 1) {
+        return QStringLiteral("%1_strip%2.png").arg(clean).arg(frameCount);
+    }
+    return clean + QStringLiteral(".png");
+}
+
+QString normalizeSpriteStripSavePath(const QString& chosenPath, int frameCount) {
+    if (chosenPath.isEmpty() || frameCount <= 1) {
+        return chosenPath;
+    }
+    const QFileInfo fi(chosenPath);
+    const QString base = fi.completeBaseName();
+    static const QRegularExpression kHasStripRe(QStringLiteral("_strip\\d+$"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    if (kHasStripRe.match(base).hasMatch()) {
+        return chosenPath;
+    }
+    const QString ext = fi.suffix().isEmpty() ? QStringLiteral("png") : fi.suffix();
+    return fi.dir().filePath(QStringLiteral("%1_strip%2.%3").arg(base).arg(frameCount).arg(ext));
+}
+
+bool saveSpriteStripPng(const QString& filePath, const QVector<QImage>& frames) {
+    if (filePath.isEmpty() || frames.isEmpty()) {
+        return false;
+    }
+    if (frames.size() == 1) {
+        return frames.first().save(filePath, "PNG");
+    }
+    const int w = frames.first().width();
+    const int h = frames.first().height();
+    if (w <= 0 || h <= 0) {
+        return false;
+    }
+    QImage strip(w * frames.size(), h, QImage::Format_ARGB32);
+    strip.fill(Qt::transparent);
+    QPainter p(&strip);
+    for (int i = 0; i < frames.size(); ++i) {
+        p.drawImage(i * w, 0, frames[i]);
+    }
+    p.end();
+    return strip.save(filePath, "PNG");
 }
 
 namespace ImageOps {

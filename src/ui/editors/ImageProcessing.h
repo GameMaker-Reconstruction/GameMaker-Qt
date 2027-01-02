@@ -240,7 +240,11 @@ private:
 class VclTextPromptDialog : public VclDialog {
     Q_OBJECT
 public:
-    VclTextPromptDialog(const QString& title, const QString& label, QWidget* parent = nullptr);
+    VclTextPromptDialog(const QString& title,
+                        const QString& label,
+                        QWidget* parent = nullptr,
+                        const QString& initialText = QString(),
+                        bool singleLine = false);
     QString text() const { return m_text; }
 
 private:

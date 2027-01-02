@@ -1731,39 +1731,61 @@ bool ProvideValuesDialog::askThree(QWidget* parent,
 }
 
 // ============================================================================
-// VclTextPromptDialog (skinned multi-line text prompt for Image Editor Text tool)
+// VclTextPromptDialog (skinned text prompt for Image Editor & IDE dialogs)
 // ============================================================================
-VclTextPromptDialog::VclTextPromptDialog(const QString& title, const QString& label, QWidget* parent)
+VclTextPromptDialog::VclTextPromptDialog(const QString& title,
+                                         const QString& label,
+                                         QWidget* parent,
+                                         const QString& initialText,
+                                         bool singleLine)
     : VclDialog(parent, VclTitleBar::CloseOnly, false) {
     setWindowTitle(title);
     setWindowIcon(SkinManager::instance().appIcon());
 
     auto& skin = SkinManager::instance();
     auto* body = contentWidget();
-    body->setFixedSize(310, 170);
+    body->setFixedSize(310, singleLine ? 98 : 170);
 
     auto* lbl = new QLabel(label, body);
     lbl->setGeometry(10, 8, 290, 17);
 
-    auto* ed = new QPlainTextEdit(body);
-    ed->setGeometry(10, 28, 290, 96);
-    ed->setFocus();
+    QLineEdit* lineEd = nullptr;
+    QPlainTextEdit* plainEd = nullptr;
+    if (singleLine) {
+        lineEd = new QLineEdit(initialText, body);
+        lineEd->setGeometry(10, 28, 290, 22);
+        lineEd->selectAll();
+        lineEd->setFocus();
+    } else {
+        plainEd = new QPlainTextEdit(body);
+        plainEd->setGeometry(10, 28, 290, 96);
+        if (!initialText.isEmpty()) {
+            plainEd->setPlainText(initialText);
+            plainEd->selectAll();
+        }
+        plainEd->setFocus();
+    }
 
+    const int btnY = singleLine ? 62 : 134;
     auto* okBtn = new QPushButton(
         skin.dfmGlyph(QStringLiteral("TValuesDialog_ValuesDialog_TBitBtn_BitBtn1_Glyph_Data.png")),
         tr("&OK"), body);
-    okBtn->setGeometry(10, 134, 75, 25);
+    okBtn->setGeometry(10, btnY, 75, 25);
     okBtn->setDefault(true);
 
     auto* cancelBtn = new QPushButton(
         skin.dfmGlyph(QStringLiteral("TValuesDialog_ValuesDialog_TBitBtn_BitBtn2_Glyph_Data.png")),
         tr("&Cancel"), body);
-    cancelBtn->setGeometry(225, 134, 75, 25);
+    cancelBtn->setGeometry(225, btnY, 75, 25);
 
-    connect(okBtn, &QPushButton::clicked, this, [this, ed]() {
-        m_text = ed->toPlainText();
+    auto doAccept = [this, lineEd, plainEd]() {
+        m_text = lineEd ? lineEd->text() : plainEd->toPlainText();
         accept();
-    });
+    };
+    connect(okBtn, &QPushButton::clicked, this, doAccept);
+    if (lineEd) {
+        connect(lineEd, &QLineEdit::returnPressed, this, doAccept);
+    }
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
 
     applyCurrentSkin();

@@ -32,11 +32,13 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtMath>
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -44,7 +46,167 @@ namespace gmide {
 
 namespace {
 
-constexpr int kBrushDiameters[6] = {1, 3, 5, 9, 15, 23};
+// Exact GMS 1.4 selection spray radii: round(power(2.0, brushSizeIdx))
+constexpr int kSelectSprayRadii[6] = {1, 2, 4, 8, 16, 32};
+// Exact GMS 1.4 airbrush (DM_Spray) diameters for Size0..Size5
+constexpr int kSprayDiameters[6] = {4, 8, 16, 32, 48, 64};
+// Exact GMS 1.4 eraser (DM_Erase) diameters for Size0..Size5 (Size0 = 1x1 hard pixel)
+constexpr int kEraseDiameters[6] = {1, 4, 8, 16, 32, 64};
+
+// Exact GMS 1.4 PaintImageList 6 pixel-art circular brush bitmasks (16x16 centered at (8,8))
+struct PaintBrushMask {
+    int size;
+    int offset;
+    const char* rows[16];
+};
+
+const PaintBrushMask kPaintBrushes[6] = {
+    {1, 0, {
+        "#"
+    }},
+    {4, 2, {
+        ".##.",
+        "####",
+        "####",
+        ".##."
+    }},
+    {6, 3, {
+        ".####.",
+        "######",
+        "######",
+        "######",
+        "######",
+        ".####."
+    }},
+    {10, 5, {
+        "...####...",
+        "..######..",
+        ".########.",
+        "##########",
+        "##########",
+        "##########",
+        "##########",
+        ".########.",
+        "..######..",
+        "...####..."
+    }},
+    {14, 7, {
+        ".....####.....",
+        "...########...",
+        "..##########..",
+        ".############.",
+        ".############.",
+        "##############",
+        "##############",
+        "##############",
+        "##############",
+        ".############.",
+        ".############.",
+        "..##########..",
+        "...########...",
+        ".....####....."
+    }},
+    {16, 8, {
+        ".....######.....",
+        "...##########...",
+        "..############..",
+        ".##############.",
+        ".##############.",
+        "################",
+        "################",
+        "################",
+        "################",
+        "################",
+        "################",
+        ".##############.",
+        ".##############.",
+        "..############..",
+        "...##########...",
+        ".....######....."
+    }}
+};
+
+inline bool isSelectionTool(ImageEditorForm::Tool t) {
+    return t == ImageEditorForm::ToolSelectRect
+        || t == ImageEditorForm::ToolSelectWand
+        || t == ImageEditorForm::ToolSelectSpray;
+}
+
+// Exact GMS 1.4 HardnessFilter factor (0x00700a58)
+inline double hardnessFactor(int hardness) {
+    if (hardness >= 255) return 255.0;
+    if (hardness >= 128) {
+        const double d = double(hardness - 128) / 40.0;
+        return 1.0 + d * d;
+    }
+    if (hardness > 0) return double(hardness) / 128.0;
+    return 0.0;
+}
+
+// Build a soft radial alpha kernel matching GMS 1.4 SprayImageList + HardnessFilter
+QVector<uchar> buildSoftRadialBrush(int diameter, int hardness) {
+    const int d = qMax(1, diameter);
+    QVector<uchar> mask(d * d, 0);
+    if (d == 1) {
+        mask[0] = 255;
+        return mask;
+    }
+    const double factor = hardnessFactor(hardness);
+    const double center = (d - 1) * 0.5;
+    const double radius = d * 0.5;
+    for (int y = 0; y < d; ++y) {
+        for (int x = 0; x < d; ++x) {
+            const double dist = std::hypot(double(x) - center, double(y) - center);
+            const double falloff = qMax(0.0, 1.0 - dist / radius);
+            const int a = qBound(0, qRound(falloff * 255.0 * factor), 255);
+            mask[y * d + x] = static_cast<uchar>(a);
+        }
+    }
+    return mask;
+}
+
+// Exact GMS 1.4 DM_Line / DM_Polygon Shift constraint (0 / 45 / 90 degree snap)
+QPoint constrainLine45(const QPoint& start, const QPoint& cur) {
+    const int dx = cur.x() - start.x();
+    const int dy = cur.y() - start.y();
+    const int adx = std::abs(dx);
+    const int ady = std::abs(dy);
+    int ex = cur.x();
+    int ey = cur.y();
+    if (ady > adx) {
+        const int sx = (dx > 0) ? 1 : (dx < 0 ? -1 : 0);
+        ex = start.x() + sx * ady;
+    } else {
+        const int sy = (dy > 0) ? 1 : (dy < 0 ? -1 : 0);
+        ey = start.y() + sy * adx;
+    }
+    if (adx < std::abs(ex - start.x()) / 2) ex = start.x();
+    if (ady < std::abs(ey - start.y()) / 2) ey = start.y();
+    return QPoint(ex, ey);
+}
+
+// Exact GMS 1.4 DM_Shape Shift constraint (perfect square / circle)
+QPoint constrainSquare(const QPoint& start, const QPoint& cur) {
+    const int dx = cur.x() - start.x();
+    const int dy = cur.y() - start.y();
+    const int adx = std::abs(dx);
+    const int ady = std::abs(dy);
+    if (adx < ady) {
+        const int sx = (dx >= 0) ? 1 : -1;
+        return QPoint(start.x() + sx * ady, cur.y());
+    }
+    const int sy = (dy >= 0) ? 1 : -1;
+    return QPoint(cur.x(), start.y() + sy * adx);
+}
+
+// Exact GMS 1.4 DM_Text line splitter: '#' denotes newline (also supports '\n')
+QStringList splitTextLines(const QString& raw) {
+    QString normalized = raw;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    normalized.replace(QLatin1Char('#'), QLatin1Char('\n'));
+    return normalized.split(QLatin1Char('\n'));
+}
 
 // Exact 48-color (6 cols x 8 rows) GMS 1.4 Image Editor ColorImage1 palette
 QVector<QColor> defaultGmPalette() {
@@ -107,23 +269,34 @@ QString toolCursorName(ImageEditorForm::Tool tool, Qt::KeyboardModifiers mods) {
     return QStringLiteral("PAINT_CURSOR");
 }
 
-QString toolStatusHint(ImageEditorForm::Tool tool) {
+QString toolStatusHint(ImageEditorForm::Tool tool, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+    const bool addMod = (mods & Qt::ShiftModifier) != 0;
+    const bool subMod = (mods & Qt::ControlModifier) != 0;
     switch (tool) {
     case ImageEditorForm::ToolPaint:       return ImageEditorForm::tr("Paint with the mouse, <Shift> for hor/vert");
-    case ImageEditorForm::ToolSpray:       return ImageEditorForm::tr("Spray with the mouse");
-    case ImageEditorForm::ToolErase:       return ImageEditorForm::tr("Erase with the mouse, <Shift> for hor/vert");
+    case ImageEditorForm::ToolSpray:       return ImageEditorForm::tr("Spray with the mouse, <Shift> for hor/vert");
+    case ImageEditorForm::ToolErase:       return ImageEditorForm::tr("Erase with the mouse (based on transparency)");
     case ImageEditorForm::ToolGetColor:    return ImageEditorForm::tr("Click on the image to pick a color");
-    case ImageEditorForm::ToolLine:        return ImageEditorForm::tr("Drag to draw a line, <Shift> for hor/vert/diag");
-    case ImageEditorForm::ToolPolygon:     return ImageEditorForm::tr("Left-click to add vertices, right-click to finish");
-    case ImageEditorForm::ToolRectangle:   return ImageEditorForm::tr("Drag to draw a rectangle, <Shift> for square");
-    case ImageEditorForm::ToolEllipse:     return ImageEditorForm::tr("Drag to draw an ellipse, <Shift> for circle");
-    case ImageEditorForm::ToolRoundRect:   return ImageEditorForm::tr("Drag to draw a rounded rectangle, <Shift> for square");
-    case ImageEditorForm::ToolSelectRect:  return ImageEditorForm::tr("Drag to select a rectangular region");
+    case ImageEditorForm::ToolLine:        return ImageEditorForm::tr("Draw a line. <Shift> for diagonal");
+    case ImageEditorForm::ToolPolygon:     return ImageEditorForm::tr("Draw a polygon. <Esc> to end");
+    case ImageEditorForm::ToolRectangle:   return ImageEditorForm::tr("Draw a rectangle. <Shift> for square, <Ctrl> from center");
+    case ImageEditorForm::ToolEllipse:     return ImageEditorForm::tr("Draw an ellipse. <Shift> for circle, <Ctrl> from center");
+    case ImageEditorForm::ToolRoundRect:   return ImageEditorForm::tr("Draw a rounded rectangle. <Shift> for square, <Ctrl> from center");
+    case ImageEditorForm::ToolSelectRect:
+        return addMod ? ImageEditorForm::tr("Add a region with the mouse")
+             : subMod ? ImageEditorForm::tr("Remove a region with the mouse")
+                      : ImageEditorForm::tr("Select a region with the mouse");
     case ImageEditorForm::ToolFill:        return ImageEditorForm::tr("Click on the image to flood-fill an area");
     case ImageEditorForm::ToolColorChange: return ImageEditorForm::tr("Click on a color to replace it with the drawing color");
-    case ImageEditorForm::ToolText:        return ImageEditorForm::tr("Click on the image to place text");
-    case ImageEditorForm::ToolSelectWand:  return ImageEditorForm::tr("Click on the image to select a matching color region");
-    case ImageEditorForm::ToolSelectSpray: return ImageEditorForm::tr("Drag to select pixels with the spray brush");
+    case ImageEditorForm::ToolText:        return ImageEditorForm::tr("Click the mouse to start a new text");
+    case ImageEditorForm::ToolSelectWand:
+        return addMod ? ImageEditorForm::tr("Click to add with magic wand")
+             : subMod ? ImageEditorForm::tr("Click to remove with magic wand")
+                      : ImageEditorForm::tr("Click to select with magic wand");
+    case ImageEditorForm::ToolSelectSpray:
+        return addMod ? ImageEditorForm::tr("Add selection by spraying")
+             : subMod ? ImageEditorForm::tr("Remove selection by spraying")
+                      : ImageEditorForm::tr("Spray selection with the mouse");
     }
     return {};
 }
@@ -169,42 +342,16 @@ inline QRgb blendPixel(QRgb dst, const QColor& src, int alphaOverride, bool repl
     return qRgba(r, g, b, qBound(0, qRound(outA * 255.0), 255));
 }
 
-void stampDisc(QImage& img, int cx, int cy, int diameter, const QColor& col, int alpha, bool replaceMode, bool erase, const QImage* selMask) {
-    const int w = img.width(), h = img.height();
-    if (diameter <= 1) {
-        if (cx < 0 || cy < 0 || cx >= w || cy >= h) return;
-        if (selMask && qAlpha(selMask->pixel(cx, cy)) == 0) return;
-        img.setPixel(cx, cy, erase ? 0u : blendPixel(img.pixel(cx, cy), col, alpha, replaceMode));
-        return;
-    }
-    const double r = diameter * 0.5;
-    const int ir = int(std::ceil(r));
-    for (int dy = -ir; dy <= ir; ++dy) {
-        const int py = cy + dy;
-        if (py < 0 || py >= h) continue;
-        for (int dx = -ir; dx <= ir; ++dx) {
-            const int px = cx + dx;
-            if (px < 0 || px >= w) continue;
-            if (dx * dx + dy * dy <= r * r) {
-                if (selMask && qAlpha(selMask->pixel(px, py)) == 0) continue;
-                img.setPixel(px, py, erase ? 0u : blendPixel(img.pixel(px, py), col, alpha, replaceMode));
-            }
-        }
-    }
-}
-
-void drawBresenhamStroke(QImage& img, QPoint p0, QPoint p1, int diameter, const QColor& col, int alpha, bool replaceMode, bool erase, const QImage* selMask) {
-    int x0 = p0.x(), y0 = p0.y(), x1 = p1.x(), y1 = p1.y();
-    int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
-    int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
-    while (true) {
-        stampDisc(img, x0, y0, diameter, col, alpha, replaceMode, erase, selMask);
-        if (x0 == x1 && y0 == y1) break;
-        const int e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x0 += sx; }
-        if (e2 <= dx) { err += dx; y0 += sy; }
-    }
+// Blend destination pixel toward replacement RGBA by coverage weight [0..255]
+inline QRgb replaceWithCoverage(QRgb dst, const QColor& src, int targetAlpha, int cov) {
+    if (cov <= 0) return dst;
+    if (cov >= 255) return qRgba(src.red(), src.green(), src.blue(), targetAlpha);
+    const int inv = 255 - cov;
+    const int r = (src.red() * cov + qRed(dst) * inv + 127) / 255;
+    const int g = (src.green() * cov + qGreen(dst) * inv + 127) / 255;
+    const int b = (src.blue() * cov + qBlue(dst) * inv + 127) / 255;
+    const int a = (targetAlpha * cov + qAlpha(dst) * inv + 127) / 255;
+    return qRgba(r, g, b, a);
 }
 
 void drawArrowHead(QPainter& p, QPointF from, QPointF tip, double width) {
@@ -227,6 +374,76 @@ bool pixelsMatch(QRgb a, QRgb b, int tolerance, bool colorOnly) {
     return true;
 }
 
+bool hasAnyMaskPixel(const QImage& mask) {
+    if (mask.isNull()) return false;
+    for (int y = 0; y < mask.height(); ++y) {
+        const auto* s = reinterpret_cast<const QRgb*>(mask.constScanLine(y));
+        for (int x = 0; x < mask.width(); ++x) {
+            if (qAlpha(s[x]) > 0) return true;
+        }
+    }
+    return false;
+}
+
+QRect computeMaskBounds(const QImage& mask) {
+    if (mask.isNull()) return {};
+    int minX = mask.width(), minY = mask.height(), maxX = -1, maxY = -1;
+    for (int y = 0; y < mask.height(); ++y) {
+        const auto* s = reinterpret_cast<const QRgb*>(mask.constScanLine(y));
+        for (int x = 0; x < mask.width(); ++x) {
+            if (qAlpha(s[x]) > 0) {
+                minX = qMin(minX, x); minY = qMin(minY, y);
+                maxX = qMax(maxX, x); maxY = qMax(maxY, y);
+            }
+        }
+    }
+    return (maxX >= minX && maxY >= minY) ? QRect(QPoint(minX, minY), QPoint(maxX, maxY)) : QRect();
+}
+
+void stampSelectDisc(QImage& mask, int cx, int cy, int radius, bool subtract) {
+    if (mask.isNull()) return;
+    const int w = mask.width();
+    const int h = mask.height();
+    const int r = qMax(1, radius);
+    const int r2 = r * r;
+    const int x0 = qMax(0, cx - r);
+    const int x1 = qMin(w - 1, cx + r);
+    const int y0 = qMax(0, cy - r);
+    const int y1 = qMin(h - 1, cy + r);
+    const QRgb val = subtract ? 0u : 0xFFFFFFFFu;
+    for (int y = y0; y <= y1; ++y) {
+        auto* row = reinterpret_cast<QRgb*>(mask.scanLine(y));
+        const int dy2 = (y - cy) * (y - cy);
+        for (int x = x0; x <= x1; ++x) {
+            const int dx = x - cx;
+            if (dx * dx + dy2 <= r2) {
+                row[x] = val;
+            }
+        }
+    }
+}
+
+void strokeSelectDisc(QImage& mask, const QPoint& p0, const QPoint& p1, int radius, bool subtract) {
+    const double dx = double(p1.x() - p0.x());
+    const double dy = double(p1.y() - p0.y());
+    const double dist = std::hypot(dx, dy);
+    if (dist < 1.0) {
+        stampSelectDisc(mask, p1.x(), p1.y(), radius, subtract);
+        return;
+    }
+    const int steps = int(std::floor(dist));
+    const double sx = dx / dist;
+    const double sy = dy / dist;
+    double x = p0.x();
+    double y = p0.y();
+    for (int i = 0; i <= steps; ++i) {
+        stampSelectDisc(mask, qRound(x), qRound(y), radius, subtract);
+        x += sx;
+        y += sy;
+    }
+    stampSelectDisc(mask, p1.x(), p1.y(), radius, subtract);
+}
+
 } // namespace
 
 // ============================================================================
@@ -238,14 +455,22 @@ public:
         setCursor(Qt::PointingHandCursor);
     }
     void setColor(const QColor& c) { m_color = c; update(); }
+    void setEraserMode(bool on) { m_eraserMode = on; update(); }
     QColor color() const { return m_color; }
     std::function<void()> onClicked;
 
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
-        paintTransparencyBackground(p, rect().adjusted(1, 1, -1, -1));
-        p.fillRect(rect().adjusted(1, 1, -1, -1), m_color);
+        const QRect inner = rect().adjusted(1, 1, -1, -1);
+        paintTransparencyBackground(p, inner);
+        if (m_eraserMode) {
+            const QIcon ic = SkinManager::instance().dfmGlyph(QStringLiteral(
+                "TImageEditorForm_ImageEditorForm_TPanel_LeftPanel_TGroupBox_ToolsBox_TSpeedButton_EraseBtn_Glyph_Data.png"));
+            ic.paint(&p, inner.adjusted(4, 4, -4, -4));
+        } else {
+            p.fillRect(inner, m_color);
+        }
         p.setPen(QColor(172, 168, 153));
         p.drawRect(rect().adjusted(0, 0, -1, -1));
     }
@@ -255,6 +480,7 @@ protected:
 
 private:
     QColor m_color = Qt::black;
+    bool m_eraserMode = false;
 };
 
 class ImageEditorForm::PaletteGridWidget : public QWidget {
@@ -405,13 +631,32 @@ private:
 
 // ============================================================================
 // High-Precision Interactive PixelCanvas (Zoom, Grid, Onion Skin, All 15 Tools)
+// Matches GMS 1.4 DM_Select, DM_Text, DM_Brush (Paint/Spray/Erase), DM_Line,
+// DM_Shape, DM_Polygon, DM_Fill, DM_ChangeColor, and DM_GetColor 1:1.
 // ============================================================================
 class ImageEditorForm::PixelCanvas : public QWidget {
 public:
+    enum SelState {
+        SelNone = 0,
+        SelMaskOnly = 1,
+        SelDraggingAdd = 2,
+        SelDraggingSub = 3,
+        SelDraggingFloat = 4,
+        SelFloatingIdle = 5
+    };
+
     explicit PixelCanvas(ImageEditorForm* owner, QWidget* parent = nullptr)
         : QWidget(parent), m_owner(owner) {
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
+        m_antsTimer = new QTimer(this);
+        m_antsTimer->setInterval(200);
+        connect(m_antsTimer, &QTimer::timeout, this, [this]() {
+            if (m_selState != SelNone) {
+                m_antsPhase = (m_antsPhase + 1) & 7;
+                update();
+            }
+        });
         syncCanvasSize();
     }
 
@@ -422,11 +667,65 @@ public:
         update();
     }
 
+    bool hasSelection() const { return m_selState != SelNone; }
+    bool hasFloatingText() const { return m_textActive; }
+    bool hasActivePolygon() const { return m_drawingPoly && !m_polyPoints.isEmpty(); }
+
     void updateHoverCursor(const QPoint& px, Qt::KeyboardModifiers mods = Qt::NoModifier) {
-        if (!m_floatingImg.isNull() && QRect(m_floatingPos, m_floatingImg.size()).contains(px)) {
-            setCursor(SkinManager::instance().customCursor(QStringLiteral("MOVE_CURSOR")));
+        if (m_owner->m_panning) {
+            setCursor(Qt::ClosedHandCursor);
             return;
         }
+        if (m_owner->m_spaceDown) {
+            setCursor(Qt::OpenHandCursor);
+            return;
+        }
+
+        // Active floating text hover cursor & dynamic status hint (exact GMS 1.4 DM_Text)
+        if (m_textActive) {
+            if (activeTextRect().contains(px)) {
+                setCursor(SkinManager::instance().customCursor(QStringLiteral("MOVE_CURSOR")));
+                m_owner->setStatusHintOverride(ImageEditorForm::tr("Left to move, Right to change text"));
+                return;
+            }
+            m_owner->setStatusHintOverride(ImageEditorForm::tr("Click the mouse to start a new text"));
+            if (m_owner->activeImage().rect().contains(px)) {
+                setCursor(SkinManager::instance().customCursor(QStringLiteral("TEXT_CURSOR")));
+            } else {
+                unsetCursor();
+            }
+            return;
+        }
+
+        // Global Ctrl temporary eyedropper for non-selection drawing tools (exact GMS 1.4 0xadfa94)
+        if (isTempEyedropperActive(mods)) {
+            m_owner->setStatusHintOverride(toolStatusHint(ToolGetColor));
+            if (m_owner->activeImage().rect().contains(px)) {
+                setCursor(SkinManager::instance().customCursor(QStringLiteral("PICK_CURSOR")));
+            } else {
+                unsetCursor();
+            }
+            return;
+        }
+
+        // Active selection hover cursor & dynamic status hint (exact GMS 1.4 DM_Select)
+        if (isSelectionTool(m_owner->m_tool)) {
+            const bool addMod = (mods & Qt::ShiftModifier) != 0;
+            const bool subMod = (mods & Qt::ControlModifier) != 0;
+            const bool inFloating = (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat)
+                                    && pointInActiveSelection(px);
+            const bool inMaskMove = (m_selState == SelMaskOnly && !addMod && !subMod)
+                                    && pointInActiveSelection(px);
+            if (inFloating || inMaskMove) {
+                setCursor(SkinManager::instance().customCursor(QStringLiteral("MOVE_CURSOR")));
+                m_owner->setStatusHintOverride(ImageEditorForm::tr("Move with the mouse, <Right> for copy"));
+                return;
+            }
+            m_owner->setStatusHintOverride(toolStatusHint(m_owner->m_tool, mods));
+        } else {
+            m_owner->setStatusHintOverride(QString());
+        }
+
         if (m_owner->activeImage().rect().contains(px)) {
             setCursor(SkinManager::instance().customCursor(toolCursorName(m_owner->m_tool, mods)));
         } else {
@@ -438,41 +737,125 @@ public:
         if (underMouse()) {
             const QPoint localPos = mapFromGlobal(QCursor::pos());
             updateHoverCursor(widgetToPixel(localPos), QApplication::keyboardModifiers());
+        } else {
+            m_owner->setStatusHintOverride(QString());
         }
     }
 
-    bool hasSelection() const { return !m_selMask.isNull() || !m_floatingImg.isNull(); }
+    // Called when Color / Opacity / Blend-Replace / Size / Shape / Font / Align changes (exact GMS 1.4 vtable +0x08)
+    void refreshActiveOverlay() {
+        if (m_textActive) {
+            update();
+            return;
+        }
+        if (m_drawingPoly && !m_polyPoints.isEmpty()) {
+            renderActivePolygonToImage();
+            update();
+            m_owner->updatePreviewAndStatus();
+            return;
+        }
+        if (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) {
+            update();
+        }
+    }
+
+    // Commit any active floating selection, floating text, or live polygon (exact GMS 1.4 FinishCurrentTool)
+    void commitAllActiveTools() {
+        commitActiveText();
+        finishPolygon();
+        clearSelection(true);
+    }
+
+    // Clear transient floating state without pushing undo (used by Undo/Redo)
+    void discardTransientState() {
+        m_dragging = false;
+        m_draggingText = false;
+        m_textActive = false;
+        m_textString.clear();
+        m_drawingPoly = false;
+        m_polyPoints.clear();
+        m_polyBackup = QImage();
+        m_previewOverlay = QImage();
+        m_strokeBackup = QImage();
+        m_strokeAlpha.clear();
+        resetSelectionState();
+        m_owner->setStatusHintOverride(QString());
+        update();
+    }
 
     void clearSelection(bool commitFloating) {
-        if (commitFloating && !m_floatingImg.isNull()) {
-            m_owner->pushUndoSnapshot();
-            QPainter p(&m_owner->activeImage());
-            p.drawImage(m_floatingPos, m_floatingImg);
+        if (commitFloating && (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) && !m_floatingImg.isNull()) {
+            compositeFloatingInto(m_owner->activeImage());
             m_owner->m_dirty = true;
         }
-        m_floatingImg = QImage();
-        m_selMask = QImage();
-        m_selRect = QRect();
-        m_polyPoints.clear();
+        resetSelectionState();
+        m_owner->setStatusHintOverride(QString());
+        update();
+        m_owner->updatePreviewAndStatus();
+    }
+
+    void commitActiveText() {
+        if (!m_textActive) return;
+        m_owner->pushUndoSnapshot();
+        compositeTextInto(m_owner->activeImage());
+        m_owner->m_dirty = true;
+        m_textActive = false;
+        m_draggingText = false;
+        m_textString.clear();
+        m_owner->setStatusHintOverride(QString());
+        update();
+        m_owner->updatePreviewAndStatus();
+    }
+
+    void cancelActiveText() {
+        if (!m_textActive) return;
+        m_textActive = false;
+        m_draggingText = false;
+        m_textString.clear();
+        m_owner->setStatusHintOverride(QString());
+        update();
+        m_owner->updatePreviewAndStatus();
+    }
+
+    void finishPolygon() {
+        if (!m_drawingPoly) return;
         m_drawingPoly = false;
+        m_polyPoints.clear();
+        m_polyBackup = QImage();
         update();
         m_owner->updatePreviewAndStatus();
     }
 
     void selectEntireImage() {
+        commitActiveText();
+        finishPolygon();
         clearSelection(true);
         const QImage& img = m_owner->activeImage();
         m_selMask = QImage(img.size(), QImage::Format_ARGB32);
         m_selMask.fill(Qt::white);
-        m_selRect = img.rect();
+        m_selState = SelMaskOnly;
+        syncAntsTimer();
         update();
     }
 
     QImage copySelectedRegion() const {
-        if (!m_floatingImg.isNull()) return m_floatingImg.copy();
+        if ((m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) && !m_floatingImg.isNull()) {
+            const QRect r = computeMaskBounds(m_floatingMask);
+            if (r.isEmpty()) return m_floatingImg.copy();
+            QImage out(r.size(), QImage::Format_ARGB32);
+            out.fill(Qt::transparent);
+            for (int y = 0; y < r.height(); ++y) {
+                for (int x = 0; x < r.width(); ++x) {
+                    if (qAlpha(m_floatingMask.pixel(r.x() + x, r.y() + y)) > 0) {
+                        out.setPixel(x, y, m_floatingImg.pixel(r.x() + x, r.y() + y));
+                    }
+                }
+            }
+            return out;
+        }
         const QImage& img = m_owner->activeImage();
-        if (m_selMask.isNull()) return img.copy();
-        const QRect r = m_selRect.intersected(img.rect());
+        if (m_selState == SelNone || m_selMask.isNull()) return img.copy();
+        const QRect r = computeMaskBounds(m_selMask).intersected(img.rect());
         if (r.isEmpty()) return {};
         QImage out(r.size(), QImage::Format_ARGB32);
         out.fill(Qt::transparent);
@@ -487,58 +870,117 @@ public:
     }
 
     void deleteSelectedPixels() {
-        if (!m_floatingImg.isNull()) {
-            m_floatingImg = QImage();
-            m_selMask = QImage();
-            m_selRect = QRect();
+        if (m_textActive) {
+            cancelActiveText();
+            return;
+        }
+        if (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) {
+            // Discarding a lifted/pasted floating layer leaves the cut hole underneath (exact DM_Select.Delete)
+            resetSelectionState();
+            m_owner->m_dirty = true;
             update();
+            m_owner->updatePreviewAndStatus();
             return;
         }
         m_owner->pushUndoSnapshot();
         QImage& img = m_owner->activeImage();
-        if (m_selMask.isNull()) {
+        if (m_selState == SelNone || m_selMask.isNull()) {
             img.fill(Qt::transparent);
         } else {
             for (int y = 0; y < img.height(); ++y) {
+                const auto* ms = reinterpret_cast<const QRgb*>(m_selMask.constScanLine(y));
+                auto* dst = reinterpret_cast<QRgb*>(img.scanLine(y));
                 for (int x = 0; x < img.width(); ++x) {
-                    if (qAlpha(m_selMask.pixel(x, y)) > 0) {
-                        img.setPixel(x, y, 0u);
-                    }
+                    if (qAlpha(ms[x]) > 0) dst[x] = 0u;
                 }
             }
+            resetSelectionState();
         }
         m_owner->m_dirty = true;
         update();
         m_owner->updatePreviewAndStatus();
     }
 
-    void beginFloatingPaste(const QImage& img) {
+    void beginFloatingPaste(const QImage& img, const QPoint& initialPos = QPoint(0, 0)) {
         if (img.isNull()) return;
+        commitActiveText();
+        finishPolygon();
         clearSelection(true);
+        m_owner->pushUndoSnapshot();
         m_floatingImg = img.convertToFormat(QImage::Format_ARGB32);
-        m_floatingPos = QPoint(0, 0);
-        m_selRect = QRect(m_floatingPos, m_floatingImg.size());
+        m_floatingMask = QImage(m_floatingImg.size(), QImage::Format_ARGB32);
+        m_floatingMask.fill(Qt::white);
+        m_floatingOffset = initialPos;
+        m_selState = SelFloatingIdle;
+        m_owner->m_dirty = true;
+        syncAntsTimer();
         update();
     }
 
     void nudgeFloating(int dx, int dy) {
-        if (!m_floatingImg.isNull()) {
-            m_floatingPos += QPoint(dx, dy);
-            m_selRect.moveTopLeft(m_floatingPos);
+        if (m_textActive) {
+            m_textPos += QPoint(dx, dy);
+            update();
+            return;
+        }
+        if (m_selState == SelMaskOnly && !m_selMask.isNull()) {
+            liftSelectionToFloat(true);
+            m_selState = SelFloatingIdle;
+            m_floatingOffset += QPoint(dx, dy);
+            update();
+            return;
+        }
+        if (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) {
+            m_floatingOffset += QPoint(dx, dy);
             update();
         }
     }
 
+    // Programmatic helpers for unit verification and text placement
+    QRect activeTextRect() const {
+        if (!m_textActive) return {};
+        const QStringList lines = splitTextLines(m_textString);
+        // Use a 96-DPI QImage paint device so metrics match compositeTextInto() on HiDPI monitors
+        static const QImage kDpiRef(1, 1, QImage::Format_ARGB32);
+        const QFontMetrics fm(m_owner->m_textFont, &kDpiRef);
+        const int lineH = qMax(1, fm.height());
+        int maxW = 1;
+        for (const QString& ln : lines) {
+            const int w = qMax(fm.horizontalAdvance(ln), fm.boundingRect(ln).width()) + 2;
+            if (w > maxW) maxW = w;
+        }
+        return QRect(m_textPos, QSize(maxW, qMax(1, int(lines.size()) * lineH)));
+    }
+
+    void beginFloatingText(const QString& text, const QPoint& pos, bool useRightColor) {
+        if (text.isEmpty()) return;
+        commitActiveText();
+        m_textActive = true;
+        m_textString = text;
+        m_textPos = pos;
+        m_textRightBtn = useRightColor;
+        m_draggingText = false;
+        update();
+    }
+
+    const QImage& currentSelectionMask() const {
+        return (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) ? m_floatingMask : m_selMask;
+    }
+    SelState selectionState() const { return m_selState; }
+    QPoint floatingOffset() const { return m_floatingOffset; }
+    QPoint activeTextPos() const { return m_textPos; }
+    QString activeTextString() const { return m_textString; }
+
 protected:
     QPoint widgetToPixel(const QPoint& pt) const {
         const int z = m_owner->m_zoom;
-        int px = (pt.x() - 4) / z;
-        int py = (pt.y() - 4) / z;
+        int px = int(std::floor(double(pt.x() - 4) / double(z)));
+        int py = int(std::floor(double(pt.y() - 4) / double(z)));
         if (m_owner->m_showGrid && m_owner->m_gridSettings.snapToGrid) {
             const int gx = qMax(1, m_owner->m_gridSettings.hSize);
             const int gy = qMax(1, m_owner->m_gridSettings.vSize);
-            if (gx > 1) px = (px / gx) * gx;
-            if (gy > 1) py = (py / gy) * gy;
+            if (gx > 1) px = int(std::floor(double(px) / double(gx))) * gx;
+            if (gy > 1) py = int(std::floor(double(py) / double(gy))) * gy;
         }
         return QPoint(px, py);
     }
@@ -582,66 +1024,76 @@ protected:
             }
         }
 
-        // Main image (or active drag preview)
-        const QImage& displayImg = m_previewOverlay.isNull() ? img : m_previewOverlay;
-        p.drawImage(imgRect, displayImg);
-
-        // Floating paste / selection layer
-        if (!m_floatingImg.isNull()) {
-            const QRect fRect(4 + m_floatingPos.x() * z, 4 + m_floatingPos.y() * z,
-                              m_floatingImg.width() * z, m_floatingImg.height() * z);
-            p.drawImage(fRect, m_floatingImg);
-            QPen dash(Qt::white, 1, Qt::DashLine);
-            p.setPen(Qt::black);
-            p.drawRect(fRect.adjusted(0, 0, -1, -1));
-            p.setPen(dash);
-            p.drawRect(fRect.adjusted(0, 0, -1, -1));
+        // Main image (compositing live floating selection or floating text using exact Blend/Replace mode)
+        const bool showFloat = (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) && !m_floatingImg.isNull();
+        if (showFloat || m_textActive) {
+            QImage composited = m_previewOverlay.isNull() ? img.copy() : m_previewOverlay.copy();
+            if (showFloat) compositeFloatingInto(composited);
+            if (m_textActive) compositeTextInto(composited);
+            p.drawImage(imgRect, composited);
+        } else {
+            const QImage& displayImg = m_previewOverlay.isNull() ? img : m_previewOverlay;
+            p.drawImage(imgRect, displayImg);
         }
 
-        // Active polygon rubber-band preview
-        if (m_drawingPoly && !m_polyPoints.isEmpty()) {
-            p.setPen(QPen(Qt::cyan, 1, Qt::DashLine));
-            for (int i = 0; i + 1 < m_polyPoints.size(); ++i) {
-                p.drawLine(4 + m_polyPoints[i].x() * z + z / 2, 4 + m_polyPoints[i].y() * z + z / 2,
-                           4 + m_polyPoints[i + 1].x() * z + z / 2, 4 + m_polyPoints[i + 1].y() * z + z / 2);
-            }
-            if (m_hoverPx.x() >= 0) {
-                const QPoint last = m_polyPoints.last();
-                p.drawLine(4 + last.x() * z + z / 2, 4 + last.y() * z + z / 2,
-                           4 + m_hoverPx.x() * z + z / 2, 4 + m_hoverPx.y() * z + z / 2);
-            }
-        }
-
-        // Pixel / custom grid (honors TGridForm color, XOR mode, and H/V spacing)
-        if (m_owner->m_showGrid && (z >= 3 || m_owner->m_gridSettings.hSize > 1 || m_owner->m_gridSettings.vSize > 1)) {
+        // Pixel / custom grid (exact GMS 1.4 pmXor + threshold gridSize * zoom >= 4)
+        const int gxPx = qMax(1, m_owner->m_gridSettings.hSize) * z;
+        const int gyPx = qMax(1, m_owner->m_gridSettings.vSize) * z;
+        if (m_owner->m_showGrid && gxPx >= 4 && gyPx >= 4) {
             p.save();
             if (m_owner->m_gridSettings.useXor) {
-                p.setCompositionMode(QPainter::CompositionMode_Difference);
-                p.setPen(Qt::white);
+                p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
+                p.setPen(QPen(Qt::white, 0));
             } else {
                 QColor gc = m_owner->m_gridSettings.color;
-                if (gc.alpha() == 255) gc.setAlpha(150);
-                p.setPen(gc);
+                p.setPen(QPen(gc, 0));
             }
-            const int gx = qMax(1, m_owner->m_gridSettings.hSize) * z;
-            const int gy = qMax(1, m_owner->m_gridSettings.vSize) * z;
-            for (int x = imgRect.left(); x <= imgRect.right() + 1; x += gx) {
+            for (int x = imgRect.left(); x <= imgRect.right(); x += gxPx) {
                 p.drawLine(x, imgRect.top(), x, imgRect.bottom());
             }
-            for (int y = imgRect.top(); y <= imgRect.bottom() + 1; y += gy) {
+            for (int y = imgRect.top(); y <= imgRect.bottom(); y += gyPx) {
                 p.drawLine(imgRect.left(), y, imgRect.right(), y);
             }
             p.restore();
         }
 
-        // Selection mask outline
-        if (!m_selMask.isNull() && !m_selRect.isEmpty()) {
-            const QRect sr(4 + m_selRect.x() * z, 4 + m_selRect.y() * z,
-                           m_selRect.width() * z, m_selRect.height() * z);
-            p.setPen(Qt::black);
+        // Exact GMS 1.4 arbitrary-shape marching-ants pixel contour for selection mask / floating layer
+        if (showFloat && !m_floatingMask.isNull()) {
+            drawMaskContour(p, m_floatingMask, m_floatingOffset, z, img.rect());
+        } else if (m_selState != SelNone && !m_selMask.isNull()) {
+            drawMaskContour(p, m_selMask, QPoint(0, 0), z, img.rect());
+        }
+
+        // Exact GMS 1.4 XOR rubber-band rectangle while dragging Rect Select (DM_Select.DrawRubberRect)
+        if ((m_selState == SelDraggingAdd || m_selState == SelDraggingSub)
+            && m_owner->m_tool == ToolSelectRect && m_dragSelMoved && !m_dragSelRect.isEmpty()) {
+            const QRect clamped = m_dragSelRect.intersected(img.rect());
+            if (!clamped.isEmpty()) {
+                const QRect sr(4 + clamped.x() * z, 4 + clamped.y() * z,
+                               clamped.width() * z, clamped.height() * z);
+                p.save();
+                p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
+                p.setPen(QPen(Qt::white, 0));
+                p.setBrush(Qt::NoBrush);
+                p.drawRect(sr.adjusted(0, 0, -1, -1));
+                p.restore();
+            }
+        }
+
+        // Exact GMS 1.4 dashed black/white bounding box around floating live text (DM_Text.RenderText)
+        if (m_textActive) {
+            const QRect tr = activeTextRect();
+            const QRect sr(4 + tr.x() * z, 4 + tr.y() * z,
+                           qMax(1, tr.width() * z), qMax(1, tr.height() * z));
+            p.save();
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(Qt::black, 1));
             p.drawRect(sr.adjusted(0, 0, -1, -1));
-            p.setPen(QPen(Qt::white, 1, Qt::DashLine));
+            QPen wdash(Qt::white, 1);
+            wdash.setDashPattern({4.0, 4.0});
+            p.setPen(wdash);
             p.drawRect(sr.adjusted(0, 0, -1, -1));
+            p.restore();
         }
     }
 
@@ -658,6 +1110,7 @@ protected:
     void leaveEvent(QEvent* e) override {
         unsetCursor();
         m_hoverPx = QPoint(-1, -1);
+        m_owner->setStatusHintOverride(QString());
         m_owner->updatePreviewAndStatus();
         QWidget::leaveEvent(e);
     }
@@ -665,73 +1118,59 @@ protected:
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton && e->button() != Qt::RightButton) return;
         const bool rightBtn = (e->button() == Qt::RightButton);
+        const Qt::KeyboardModifiers mods = e->modifiers();
         const QPoint px = widgetToPixel(e->pos());
-        updateHoverCursor(px, e->modifiers());
         const QImage& img = m_owner->activeImage();
 
-        // Handle dragging floating selection / paste
-        if (!m_floatingImg.isNull()) {
-            const QRect fr(m_floatingPos, m_floatingImg.size());
-            if (fr.contains(px)) {
-                m_draggingFloat = true;
-                m_floatGrabOffset = px - m_floatingPos;
-                return;
-            }
-            clearSelection(true);
+        // Global Ctrl temporary eyedropper (exact GMS 1.4 0xadf91e)
+        if (isTempEyedropperActive(mods)) {
+            m_tempPicking = true;
+            m_activeButtonRight = rightBtn;
+            m_dragging = true;
+            pickColorAt(px, rightBtn);
+            updateHoverCursor(px, mods);
+            return;
         }
 
         const QColor primaryCol = rightBtn ? m_owner->m_rightColor : m_owner->m_leftColor;
         const QColor secondaryCol = rightBtn ? m_owner->m_leftColor : m_owner->m_rightColor;
-        const int diam = kBrushDiameters[qBound(0, m_owner->m_brushSizeIdx, 5)];
-        const QImage* selPtr = m_selMask.isNull() ? nullptr : &m_selMask;
 
         m_activeButtonRight = rightBtn;
         m_startPx = px;
         m_lastPx = px;
+
+        // Selection tools (exact GMS 1.4 DM_Select.MouseDown @ 0x00ad57c4)
+        if (isSelectionTool(m_owner->m_tool)) {
+            handleSelectionMouseDown(px, rightBtn, mods);
+            updateHoverCursor(px, mods);
+            return;
+        }
+
+        // Text tool (exact GMS 1.4 DM_Text.MouseDown @ 0x00ae97cc)
+        if (m_owner->m_tool == ToolText) {
+            handleTextMouseDown(px, rightBtn);
+            updateHoverCursor(px, mods);
+            return;
+        }
+
         m_dragging = true;
 
         switch (m_owner->m_tool) {
-        case ToolPaint:
-            m_owner->pushUndoSnapshot();
-            stampDisc(m_owner->activeImage(), px.x(), px.y(), diam, primaryCol,
-                      m_owner->m_opacity, m_owner->m_replaceMode, false, selPtr);
-            m_owner->m_dirty = true;
-            update();
-            m_owner->updatePreviewAndStatus(px);
+        case ToolPaint: {
+            const bool eraseRight = rightBtn && m_owner->m_rightEraseMode;
+            beginBrushStroke(px, primaryCol, eraseRight, /*isSpray=*/false, mods);
             break;
-
+        }
         case ToolErase:
-            m_owner->pushUndoSnapshot();
-            stampDisc(m_owner->activeImage(), px.x(), px.y(), diam, Qt::transparent,
-                      0, true, true, selPtr);
-            m_owner->m_dirty = true;
-            update();
-            m_owner->updatePreviewAndStatus(px);
+            beginBrushStroke(px, Qt::transparent, /*isErase=*/true, /*isSpray=*/false, mods);
             break;
 
         case ToolSpray:
-            m_owner->pushUndoSnapshot();
-            applySpray(px, primaryCol, diam);
-            m_owner->m_dirty = true;
-            update();
-            m_owner->updatePreviewAndStatus(px);
+            beginBrushStroke(px, primaryCol, /*isErase=*/false, /*isSpray=*/true, mods);
             break;
 
         case ToolGetColor:
-            if (img.rect().contains(px)) {
-                const QColor picked = QColor::fromRgba(img.pixel(px));
-                if (rightBtn) {
-                    m_owner->m_rightColor = QColor(picked.red(), picked.green(), picked.blue());
-                    m_owner->m_rightSwatch->setColor(m_owner->m_rightColor);
-                } else {
-                    m_owner->m_leftColor = QColor(picked.red(), picked.green(), picked.blue());
-                    m_owner->m_leftSwatch->setColor(m_owner->m_leftColor);
-                }
-                m_owner->m_opacity = picked.alpha();
-                m_owner->m_alphaSpin->setValue(m_owner->m_opacity);
-                m_owner->m_alphaBar->setValue(m_owner->m_opacity);
-            }
-            m_dragging = false;
+            pickColorAt(px, rightBtn);
             break;
 
         case ToolFill:
@@ -752,7 +1191,6 @@ protected:
                 QImage& dst = m_owner->activeImage();
                 for (int y = 0; y < dst.height(); ++y) {
                     for (int x = 0; x < dst.width(); ++x) {
-                        if (selPtr && qAlpha(selPtr->pixel(x, y)) == 0) continue;
                         if (pixelsMatch(dst.pixel(x, y), target, m_owner->m_tolerance, m_owner->m_colorOnly)) {
                             dst.setPixel(x, y, blendPixel(dst.pixel(x, y), primaryCol, m_owner->m_opacity, m_owner->m_replaceMode));
                         }
@@ -765,160 +1203,137 @@ protected:
             m_dragging = false;
             break;
 
-        case ToolText: {
-            m_dragging = false;
-            VclTextPromptDialog dlg(ImageEditorForm::tr("Draw Text"), ImageEditorForm::tr("Text:"), m_owner);
-            if (dlg.exec() == QDialog::Accepted && !dlg.text().isEmpty()) {
-                const QString txt = dlg.text();
-                m_owner->pushUndoSnapshot();
-                QImage& dst = m_owner->activeImage();
-                QPainter p(&dst);
-                p.setFont(m_owner->m_textFont);
-                QColor tc = primaryCol;
-                tc.setAlpha(m_owner->m_opacity);
-                p.setPen(tc);
-                const Qt::Alignment align = (m_owner->m_textAlign == 1) ? Qt::AlignHCenter
-                                          : (m_owner->m_textAlign == 2) ? Qt::AlignRight
-                                                                        : Qt::AlignLeft;
-                const QRect textBox(px.x(), px.y(), qMax(1, dst.width() - px.x()), qMax(1, dst.height() - px.y()));
-                p.drawText(textBox, align | Qt::AlignTop, txt);
-                m_owner->m_dirty = true;
-                update();
-                m_owner->updatePreviewAndStatus(px);
-            }
-            break;
-        }
-
         case ToolPolygon:
-            m_dragging = false;
-            if (rightBtn) {
-                // Right-click commits polygon
-                if (m_polyPoints.size() >= 2) {
-                    commitPolygon(m_owner->m_leftColor, m_owner->m_rightColor);
-                }
+            // Exact GMS 1.4 DM_Polygon.MouseDown: first click saves undo & adds 2 points; dragging moves newest vertex
+            m_polyRightBtn = rightBtn;
+            if (!m_drawingPoly) {
+                m_owner->pushUndoSnapshot();
+                m_polyBackup = m_owner->activeImage().copy();
                 m_polyPoints.clear();
-                m_drawingPoly = false;
-                update();
-            } else {
-                m_drawingPoly = true;
                 m_polyPoints.append(px);
-                update();
+                m_polyPoints.append(px);
+                m_drawingPoly = true;
+            } else if (m_polyPoints.size() < 1000) {
+                m_polyPoints.append(px);
             }
-            break;
-
-        case ToolSelectWand:
-            m_dragging = false;
-            if (img.rect().contains(px)) {
-                applyMagicWandSelect(px);
-                update();
-            }
-            break;
-
-        case ToolSelectSpray:
-            if (m_selMask.isNull()) {
-                m_selMask = QImage(img.size(), QImage::Format_ARGB32);
-                m_selMask.fill(Qt::transparent);
-            }
-            stampDisc(m_selMask, px.x(), px.y(), diam, Qt::white, 255, true, false, nullptr);
-            recomputeSelectionBounds();
+            renderActivePolygonToImage();
             update();
-            break;
-
-        case ToolSelectRect:
-            m_selMask = QImage();
-            m_selRect = QRect(px, px);
-            update();
+            m_owner->updatePreviewAndStatus(px);
             break;
 
         case ToolLine:
         case ToolRectangle:
         case ToolEllipse:
         case ToolRoundRect:
-            renderShapePreview(px, primaryCol, secondaryCol);
+            renderShapePreview(px, primaryCol, secondaryCol, mods);
             update();
             break;
+
+        default:
+            m_dragging = false;
+            break;
         }
+        updateHoverCursor(px, mods);
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
         const QPoint px = widgetToPixel(e->pos());
+        const Qt::KeyboardModifiers mods = e->modifiers();
         m_hoverPx = px;
-        updateHoverCursor(px, e->modifiers());
         m_owner->updatePreviewAndStatus(px);
 
-        if (m_draggingFloat) {
-            m_floatingPos = px - m_floatGrabOffset;
-            m_selRect.moveTopLeft(m_floatingPos);
+        if (m_tempPicking && m_dragging) {
+            pickColorAt(px, m_activeButtonRight);
+            updateHoverCursor(px, mods);
+            return;
+        }
+
+        if (m_draggingText) {
+            m_textPos = px - m_textGrabOffset;
             update();
             return;
         }
 
-        if (m_drawingPoly) {
-            update();
+        if (isSelectionTool(m_owner->m_tool)) {
+            handleSelectionMouseMove(px, mods);
+            updateHoverCursor(px, mods);
             return;
         }
 
-        if (!m_dragging) return;
+        if (!m_dragging) {
+            updateHoverCursor(px, mods);
+            return;
+        }
+
         const QColor primaryCol = m_activeButtonRight ? m_owner->m_rightColor : m_owner->m_leftColor;
         const QColor secondaryCol = m_activeButtonRight ? m_owner->m_leftColor : m_owner->m_rightColor;
-        const int diam = kBrushDiameters[qBound(0, m_owner->m_brushSizeIdx, 5)];
-        const QImage* selPtr = m_selMask.isNull() ? nullptr : &m_selMask;
 
         switch (m_owner->m_tool) {
         case ToolPaint:
-            drawBresenhamStroke(m_owner->activeImage(), m_lastPx, px, diam, primaryCol,
-                                m_owner->m_opacity, m_owner->m_replaceMode, false, selPtr);
-            m_lastPx = px;
-            update();
-            m_owner->updatePreviewAndStatus(px);
-            break;
         case ToolErase:
-            drawBresenhamStroke(m_owner->activeImage(), m_lastPx, px, diam, Qt::transparent,
-                                0, true, true, selPtr);
-            m_lastPx = px;
-            update();
-            m_owner->updatePreviewAndStatus(px);
-            break;
         case ToolSpray:
-            applySpray(px, primaryCol, diam);
-            m_lastPx = px;
-            update();
+            continueBrushStroke(px);
             break;
-        case ToolSelectSpray:
-            drawBresenhamStroke(m_selMask, m_lastPx, px, diam, Qt::white, 255, true, false, nullptr);
-            m_lastPx = px;
-            recomputeSelectionBounds();
-            update();
+
+        case ToolGetColor:
+            pickColorAt(px, m_activeButtonRight);
             break;
-        case ToolSelectRect: {
-            const QImage& img = m_owner->activeImage();
-            m_selRect = QRect(m_startPx, px).normalized().intersected(img.rect());
-            m_selMask = QImage(img.size(), QImage::Format_ARGB32);
-            m_selMask.fill(Qt::transparent);
-            QPainter p(&m_selMask);
-            p.fillRect(m_selRect, Qt::white);
-            update();
+
+        case ToolPolygon:
+            if (m_drawingPoly && m_polyPoints.size() >= 2) {
+                QPoint target = px;
+                if (mods & Qt::ShiftModifier) {
+                    target = constrainLine45(m_polyPoints[m_polyPoints.size() - 2], px);
+                }
+                m_polyPoints.last() = target;
+                renderActivePolygonToImage();
+                update();
+                m_owner->updatePreviewAndStatus(target);
+            }
             break;
-        }
+
         case ToolLine:
         case ToolRectangle:
         case ToolEllipse:
         case ToolRoundRect:
-            renderShapePreview(px, primaryCol, secondaryCol);
+            renderShapePreview(px, primaryCol, secondaryCol, mods);
             update();
             break;
+
         default:
             break;
         }
+        updateHoverCursor(px, mods);
     }
 
-    void mouseReleaseEvent(QMouseEvent*) override {
-        if (m_draggingFloat) {
-            m_draggingFloat = false;
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        const Qt::KeyboardModifiers mods = e->modifiers();
+        const QPoint px = widgetToPixel(e->pos());
+
+        if (m_tempPicking) {
+            m_tempPicking = false;
+            m_dragging = false;
+            updateHoverCursor(px, mods);
             return;
         }
+
+        if (m_draggingText) {
+            m_draggingText = false;
+            updateHoverCursor(px, mods);
+            return;
+        }
+
+        if (isSelectionTool(m_owner->m_tool)) {
+            handleSelectionMouseUp();
+            updateHoverCursor(px, mods);
+            return;
+        }
+
         if (!m_dragging) return;
         m_dragging = false;
+        m_strokeBackup = QImage();
+        m_strokeAlpha.clear();
+        m_axisLock = -1;
 
         if (!m_previewOverlay.isNull()) {
             m_owner->pushUndoSnapshot();
@@ -928,14 +1343,12 @@ protected:
             update();
             m_owner->updatePreviewAndStatus();
         }
+        updateHoverCursor(px, mods);
     }
 
     void mouseDoubleClickEvent(QMouseEvent* e) override {
-        if (m_owner->m_tool == ToolPolygon && m_drawingPoly && m_polyPoints.size() >= 2) {
-            commitPolygon(m_owner->m_leftColor, m_owner->m_rightColor);
-            m_polyPoints.clear();
-            m_drawingPoly = false;
-            update();
+        if (m_owner->m_tool == ToolPolygon && m_drawingPoly) {
+            finishPolygon();
             e->accept();
             return;
         }
@@ -943,21 +1356,603 @@ protected:
     }
 
 private:
-    void applySpray(const QPoint& center, const QColor& col, int diam) {
-        QImage& img = m_owner->activeImage();
-        const QImage* selPtr = m_selMask.isNull() ? nullptr : &m_selMask;
-        const int radius = qMax(2, diam);
-        const int drops = qMax(4, (m_owner->m_hardness * radius) / 32);
-        auto* rng = QRandomGenerator::global();
-        for (int i = 0; i < drops; ++i) {
-            const double ang = rng->generateDouble() * 2.0 * std::numbers::pi;
-            const double dist = std::sqrt(rng->generateDouble()) * radius;
-            const int px = center.x() + qRound(std::cos(ang) * dist);
-            const int py = center.y() + qRound(std::sin(ang) * dist);
-            if (px < 0 || py < 0 || px >= img.width() || py >= img.height()) continue;
-            if (selPtr && qAlpha(selPtr->pixel(px, py)) == 0) continue;
-            img.setPixel(px, py, blendPixel(img.pixel(px, py), col, m_owner->m_opacity, m_owner->m_replaceMode));
+    bool isTempEyedropperActive(Qt::KeyboardModifiers mods) const {
+        // Exact GMS 1.4 0xadf91e: bare Ctrl triggers temporary eyedropper when idle
+        // (excludes Selection tools, Eyedropper, and Eraser; Shift+Ctrl stays in shape tool)
+        if (mods != Qt::ControlModifier) return false;
+        if (m_dragging || m_draggingText || m_drawingPoly) return false;
+        if (isSelectionTool(m_owner->m_tool) || m_owner->m_tool == ToolGetColor || m_owner->m_tool == ToolErase) {
+            return false;
         }
+        return true;
+    }
+
+    void syncAntsTimer() {
+        if (m_selState != SelNone) {
+            if (!m_antsTimer->isActive()) m_antsTimer->start();
+        } else {
+            m_antsTimer->stop();
+        }
+    }
+
+    void resetSelectionState() {
+        m_selState = SelNone;
+        m_selMask = QImage();
+        m_dragSelRect = QRect();
+        m_floatingImg = QImage();
+        m_floatingMask = QImage();
+        m_floatingOffset = QPoint();
+        syncAntsTimer();
+    }
+
+    static bool maskContains(const QImage& mask, const QPoint& pt) {
+        return !mask.isNull() && mask.rect().contains(pt) && qAlpha(mask.pixel(pt)) > 0;
+    }
+
+    bool pointInActiveSelection(const QPoint& px) const {
+        if (m_selState == SelFloatingIdle || m_selState == SelDraggingFloat) {
+            return maskContains(m_floatingMask, px - m_floatingOffset);
+        }
+        if (m_selState == SelMaskOnly) {
+            return maskContains(m_selMask, px);
+        }
+        return false;
+    }
+
+    void ensureMaskSized() {
+        const QSize sz = m_owner->activeImage().size();
+        if (m_selMask.size() != sz) {
+            m_selMask = QImage(sz, QImage::Format_ARGB32);
+            m_selMask.fill(Qt::transparent);
+        }
+    }
+
+    void liftSelectionToFloat(bool cutFromImage) {
+        QImage& img = m_owner->activeImage();
+        m_owner->pushUndoSnapshot();
+        m_floatingMask = m_selMask.copy();
+        m_floatingImg = QImage(img.size(), QImage::Format_ARGB32);
+        m_floatingImg.fill(Qt::transparent);
+        m_floatingOffset = QPoint(0, 0);
+        for (int y = 0; y < img.height(); ++y) {
+            const auto* ms = reinterpret_cast<const QRgb*>(m_selMask.constScanLine(y));
+            auto* src = reinterpret_cast<QRgb*>(img.scanLine(y));
+            auto* flt = reinterpret_cast<QRgb*>(m_floatingImg.scanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                if (qAlpha(ms[x]) > 0) {
+                    flt[x] = src[x];
+                    if (cutFromImage) src[x] = 0u;
+                }
+            }
+        }
+        m_selMask = QImage();
+        m_owner->m_dirty = true;
+    }
+
+    void compositeFloatingInto(QImage& dst) const {
+        if (m_floatingImg.isNull() || m_floatingMask.isNull()) return;
+        const int dw = dst.width(), dh = dst.height();
+        const int fw = m_floatingImg.width(), fh = m_floatingImg.height();
+        const int ox = m_floatingOffset.x(), oy = m_floatingOffset.y();
+        for (int y = 0; y < fh; ++y) {
+            const int dy = y + oy;
+            if (dy < 0 || dy >= dh) continue;
+            const auto* ms = reinterpret_cast<const QRgb*>(m_floatingMask.constScanLine(y));
+            const auto* flt = reinterpret_cast<const QRgb*>(m_floatingImg.constScanLine(y));
+            auto* out = reinterpret_cast<QRgb*>(dst.scanLine(dy));
+            for (int x = 0; x < fw; ++x) {
+                if (qAlpha(ms[x]) == 0) continue;
+                const int dx = x + ox;
+                if (dx < 0 || dx >= dw) continue;
+                const QRgb sp = flt[x];
+                if (m_owner->m_replaceMode) {
+                    out[dx] = sp;
+                } else {
+                    out[dx] = blendPixel(out[dx], QColor::fromRgb(sp), qAlpha(sp), false);
+                }
+            }
+        }
+    }
+
+    void drawMaskContour(QPainter& p, const QImage& mask, const QPoint& offset, int z, const QRect& imgBounds) const {
+        if (mask.isNull() || z <= 0) return;
+        const int mw = mask.width();
+        const int mh = mask.height();
+        const int iw = imgBounds.width();
+        const int ih = imgBounds.height();
+        const int ox = offset.x();
+        const int oy = offset.y();
+
+        auto isSel = [&](int mx, int my) -> bool {
+            if (mx < 0 || my < 0 || mx >= mw || my >= mh) return false;
+            return qAlpha(reinterpret_cast<const QRgb*>(mask.constScanLine(my))[mx]) > 0;
+        };
+
+        p.save();
+        if (z == 1) {
+            // Exact GMS 1.4 DM_Select.DrawMaskContour at 100% zoom
+            for (int my = 0; my < mh; ++my) {
+                const int dy = my + oy;
+                if (dy < 0 || dy >= ih) continue;
+                const auto* row = reinterpret_cast<const QRgb*>(mask.constScanLine(my));
+                for (int mx = 0; mx < mw; ++mx) {
+                    if (qAlpha(row[mx]) == 0) continue;
+                    const int dx = mx + ox;
+                    if (dx < 0 || dx >= iw) continue;
+                    const bool boundary = (mx == 0 || mx == mw - 1 || my == 0 || my == mh - 1
+                                           || !isSel(mx - 1, my) || !isSel(mx + 1, my)
+                                           || !isSel(mx, my - 1) || !isSel(mx, my + 1));
+                    if (!boundary) continue;
+                    const int phase = (100000 - my - mx + m_antsPhase) & 7;
+                    p.setPen(phase < 4 ? Qt::black : Qt::white);
+                    p.drawPoint(4 + dx, 4 + dy);
+                }
+            }
+            p.restore();
+            return;
+        }
+
+        // At zoom >= 2: merge contiguous exposed pixel edges into crisp 1px screen-space marching-ants runs
+        QPen blackPen(Qt::black, 1);
+        QPen whitePen(Qt::white, 1);
+        whitePen.setDashPattern({4.0, 4.0});
+
+        auto drawHRun = [&](int dx0, int dx1, int sy) {
+            const int sx0 = 4 + dx0 * z;
+            const int sx1 = 4 + (dx1 + 1) * z - 1;
+            p.setPen(blackPen);
+            p.drawLine(sx0, sy, sx1, sy);
+            whitePen.setDashOffset(double((sx0 + sy - m_antsPhase) & 7));
+            p.setPen(whitePen);
+            p.drawLine(sx0, sy, sx1, sy);
+        };
+        auto drawVRun = [&](int sx, int dy0, int dy1) {
+            const int sy0 = 4 + dy0 * z;
+            const int sy1 = 4 + (dy1 + 1) * z - 1;
+            p.setPen(blackPen);
+            p.drawLine(sx, sy0, sx, sy1);
+            whitePen.setDashOffset(double((sx + sy0 - m_antsPhase) & 7));
+            p.setPen(whitePen);
+            p.drawLine(sx, sy0, sx, sy1);
+        };
+
+        // Horizontal exposed edges (top & bottom of selected pixels)
+        for (int my = 0; my < mh; ++my) {
+            const int dy = my + oy;
+            if (dy < 0 || dy >= ih) continue;
+            const int syTop = 4 + dy * z;
+            const int syBot = 4 + (dy + 1) * z - 1;
+            int topStart = -1, botStart = -1;
+            for (int mx = 0; mx <= mw; ++mx) {
+                const int dx = mx + ox;
+                const bool inX = (mx < mw && dx >= 0 && dx < iw);
+                const bool sel = inX && isSel(mx, my);
+                const bool topEdge = sel && (dy == 0 || !isSel(mx, my - 1));
+                const bool botEdge = sel && (dy == ih - 1 || !isSel(mx, my + 1));
+
+                if (topEdge) {
+                    if (topStart < 0) topStart = dx;
+                } else if (topStart >= 0) {
+                    drawHRun(topStart, dx - 1, syTop);
+                    topStart = -1;
+                }
+                if (botEdge) {
+                    if (botStart < 0) botStart = dx;
+                } else if (botStart >= 0) {
+                    drawHRun(botStart, dx - 1, syBot);
+                    botStart = -1;
+                }
+            }
+        }
+
+        // Vertical exposed edges (left & right of selected pixels)
+        for (int mx = 0; mx < mw; ++mx) {
+            const int dx = mx + ox;
+            if (dx < 0 || dx >= iw) continue;
+            const int sxLeft = 4 + dx * z;
+            const int sxRight = 4 + (dx + 1) * z - 1;
+            int leftStart = -1, rightStart = -1;
+            for (int my = 0; my <= mh; ++my) {
+                const int dy = my + oy;
+                const bool inY = (my < mh && dy >= 0 && dy < ih);
+                const bool sel = inY && isSel(mx, my);
+                const bool leftEdge = sel && (dx == 0 || !isSel(mx - 1, my));
+                const bool rightEdge = sel && (dx == iw - 1 || !isSel(mx + 1, my));
+
+                if (leftEdge) {
+                    if (leftStart < 0) leftStart = dy;
+                } else if (leftStart >= 0) {
+                    drawVRun(sxLeft, leftStart, dy - 1);
+                    leftStart = -1;
+                }
+                if (rightEdge) {
+                    if (rightStart < 0) rightStart = dy;
+                } else if (rightStart >= 0) {
+                    drawVRun(sxRight, rightStart, dy - 1);
+                    rightStart = -1;
+                }
+            }
+        }
+        p.restore();
+    }
+
+    void handleSelectionMouseDown(const QPoint& px, bool rightBtn, Qt::KeyboardModifiers mods) {
+        const bool addMod = (mods & Qt::ShiftModifier) != 0;
+        const bool subMod = (mods & Qt::ControlModifier) != 0;
+        const int radius = kSelectSprayRadii[qBound(0, m_owner->m_brushSizeIdx, 5)];
+
+        auto startNewSelection = [&](bool clearOld, bool subtract) {
+            if (clearOld) {
+                m_selMask = QImage(m_owner->activeImage().size(), QImage::Format_ARGB32);
+                m_selMask.fill(Qt::transparent);
+            } else {
+                ensureMaskSized();
+            }
+            if (m_owner->m_tool == ToolSelectRect) {
+                m_selState = subtract ? SelDraggingSub : SelDraggingAdd;
+                m_dragSelRect = QRect(px, px);
+                m_dragSelMoved = false;
+            } else if (m_owner->m_tool == ToolSelectWand) {
+                if (m_owner->activeImage().rect().contains(px)) {
+                    applyMagicWandSelect(px, subtract);
+                }
+                m_selState = hasAnyMaskPixel(m_selMask) ? SelMaskOnly : SelNone;
+            } else {
+                // ToolSelectSpray: exact circular disc brush
+                m_selState = subtract ? SelDraggingSub : SelDraggingAdd;
+                stampSelectDisc(m_selMask, px.x(), px.y(), radius, subtract);
+            }
+            syncAntsTimer();
+            update();
+        };
+
+        if (m_selState == SelNone) {
+            startNewSelection(true, subMod);
+            return;
+        }
+
+        if (m_selState == SelMaskOnly) {
+            if (addMod) {
+                startNewSelection(false, false);
+                return;
+            }
+            if (subMod) {
+                startNewSelection(false, true);
+                return;
+            }
+            if (pointInActiveSelection(px)) {
+                // Left-drag cuts & moves; Right-drag copies & moves (exact GMS 1.4 0xad5aa9)
+                liftSelectionToFloat(/*cutFromImage=*/!rightBtn);
+                m_selState = SelDraggingFloat;
+                m_floatGrabOffset = px - m_floatingOffset;
+                syncAntsTimer();
+                update();
+                return;
+            }
+            // Clicked outside existing selection -> clear and start fresh
+            startNewSelection(true, false);
+            return;
+        }
+
+        if (m_selState == SelFloatingIdle) {
+            if (pointInActiveSelection(px)) {
+                // Right-click inside floating selection stamps a copy underneath & keeps dragging (exact 0xad5c06)
+                if (rightBtn) {
+                    m_owner->pushUndoSnapshot();
+                    compositeFloatingInto(m_owner->activeImage());
+                    m_owner->m_dirty = true;
+                }
+                m_selState = SelDraggingFloat;
+                m_floatGrabOffset = px - m_floatingOffset;
+                update();
+                return;
+            }
+            // Clicked outside floating selection -> commit floating layer & start new selection
+            compositeFloatingInto(m_owner->activeImage());
+            m_owner->m_dirty = true;
+            resetSelectionState();
+            startNewSelection(true, false);
+        }
+    }
+
+    void handleSelectionMouseMove(const QPoint& px, Qt::KeyboardModifiers) {
+        if (m_selState == SelDraggingFloat) {
+            m_floatingOffset = px - m_floatGrabOffset;
+            update();
+            return;
+        }
+        if (m_selState == SelDraggingAdd || m_selState == SelDraggingSub) {
+            const bool subtract = (m_selState == SelDraggingSub);
+            if (m_owner->m_tool == ToolSelectRect) {
+                if (px != m_startPx) m_dragSelMoved = true;
+                m_dragSelRect = QRect(m_startPx, px).normalized();
+                update();
+            } else if (m_owner->m_tool == ToolSelectSpray) {
+                const int radius = kSelectSprayRadii[qBound(0, m_owner->m_brushSizeIdx, 5)];
+                strokeSelectDisc(m_selMask, m_lastPx, px, radius, subtract);
+                m_lastPx = px;
+                update();
+            }
+        }
+    }
+
+    void handleSelectionMouseUp() {
+        if (m_selState == SelDraggingFloat) {
+            m_selState = SelFloatingIdle;
+            update();
+            m_owner->updatePreviewAndStatus();
+            return;
+        }
+        if (m_selState == SelDraggingAdd || m_selState == SelDraggingSub) {
+            const bool subtract = (m_selState == SelDraggingSub);
+            if (m_owner->m_tool == ToolSelectRect && m_dragSelMoved && !m_dragSelRect.isEmpty()) {
+                ensureMaskSized();
+                const QRect r = m_dragSelRect.intersected(m_selMask.rect());
+                if (!r.isEmpty()) {
+                    const QRgb val = subtract ? 0u : 0xFFFFFFFFu;
+                    for (int y = r.top(); y <= r.bottom(); ++y) {
+                        auto* row = reinterpret_cast<QRgb*>(m_selMask.scanLine(y));
+                        for (int x = r.left(); x <= r.right(); ++x) row[x] = val;
+                    }
+                }
+            }
+            m_dragSelRect = QRect();
+            m_dragSelMoved = false;
+            m_selState = hasAnyMaskPixel(m_selMask) ? SelMaskOnly : SelNone;
+            if (m_selState == SelNone) m_selMask = QImage();
+            syncAntsTimer();
+            update();
+        }
+    }
+
+    // Exact GMS 1.4 DM_Text.MouseDown @ 0x00ae97cc
+    void handleTextMouseDown(const QPoint& px, bool rightBtn) {
+        if (m_textActive) {
+            if (activeTextRect().contains(px)) {
+                if (rightBtn) {
+                    VclTextPromptDialog dlg(ImageEditorForm::tr("Drawing a Text"),
+                                            ImageEditorForm::tr("The Text (use # for newline):"),
+                                            m_owner, m_textString, /*singleLine=*/true);
+                    if (dlg.exec() == QDialog::Accepted) {
+                        if (dlg.text().isEmpty()) {
+                            cancelActiveText();
+                        } else {
+                            m_textString = dlg.text();
+                            update();
+                        }
+                    }
+                    return;
+                }
+                // Left-click inside text box -> drag to move
+                m_draggingText = true;
+                m_textGrabOffset = px - m_textPos;
+                return;
+            }
+            // Clicked outside text box -> commit current text, then immediately prompt for new text
+            commitActiveText();
+        }
+
+        VclTextPromptDialog dlg(ImageEditorForm::tr("Drawing a Text"),
+                                ImageEditorForm::tr("The Text (use # for newline):"),
+                                m_owner, QString(), /*singleLine=*/true);
+        if (dlg.exec() == QDialog::Accepted && !dlg.text().isEmpty()) {
+            m_textActive = true;
+            m_textString = dlg.text();
+            m_textPos = QPoint(px.x(), px.y() - 7);
+            m_textRightBtn = rightBtn;
+            m_draggingText = false;
+            update();
+        }
+    }
+
+    void compositeTextInto(QImage& dst) const {
+        if (!m_textActive || m_textString.isEmpty() || dst.isNull()) return;
+        const QStringList lines = splitTextLines(m_textString);
+        const QRect bounds = activeTextRect();
+        if (bounds.isEmpty()) return;
+
+        QImage buf(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+        buf.fill(Qt::transparent);
+        const QFontMetrics fm(m_owner->m_textFont, &buf);
+        const int lineH = qMax(1, fm.height());
+        {
+            QPainter tp(&buf);
+            tp.setFont(m_owner->m_textFont);
+            tp.setPen(Qt::white);
+            int curY = 0;
+            for (const QString& ln : lines) {
+                const int lw = fm.horizontalAdvance(ln);
+                int xOff = 0;
+                if (m_owner->m_textAlign == 1) xOff = (bounds.width() - lw) / 2;
+                else if (m_owner->m_textAlign == 2) xOff = bounds.width() - lw;
+                tp.drawText(QRect(xOff, curY, qMax(1, bounds.width() - xOff), lineH),
+                            Qt::AlignLeft | Qt::AlignTop, ln);
+                curY += lineH;
+            }
+        }
+        const QImage alphaImg = buf.convertToFormat(QImage::Format_ARGB32);
+        const QColor col = m_textRightBtn ? m_owner->m_rightColor : m_owner->m_leftColor;
+        const int dw = dst.width(), dh = dst.height();
+        for (int y = 0; y < alphaImg.height(); ++y) {
+            const int dy = bounds.y() + y;
+            if (dy < 0 || dy >= dh) continue;
+            const auto* srcRow = reinterpret_cast<const QRgb*>(alphaImg.constScanLine(y));
+            auto* dstRow = reinterpret_cast<QRgb*>(dst.scanLine(dy));
+            for (int x = 0; x < alphaImg.width(); ++x) {
+                const int ta = qAlpha(srcRow[x]);
+                if (ta == 0) continue;
+                const int dx = bounds.x() + x;
+                if (dx < 0 || dx >= dw) continue;
+                const int effA = (ta * m_owner->m_opacity + 127) / 255;
+                if (m_owner->m_replaceMode) {
+                    dstRow[dx] = replaceWithCoverage(dstRow[dx], col, m_owner->m_opacity, ta);
+                } else {
+                    dstRow[dx] = blendPixel(dstRow[dx], col, effA, false);
+                }
+            }
+        }
+    }
+
+    // Exact GMS 1.4 DM_Brush (Paint / Spray / Erase) with single-stroke accumulation & Shift axis-lock
+    void beginBrushStroke(const QPoint& px, const QColor& col, bool isErase, bool isSpray, Qt::KeyboardModifiers mods) {
+        QImage& img = m_owner->activeImage();
+        m_owner->pushUndoSnapshot();
+        m_strokeBackup = img.copy();
+        m_strokeAlpha.assign(img.width() * img.height(), 0);
+        m_strokeColor = col;
+        m_strokeIsErase = isErase;
+        m_strokeIsSpray = isSpray;
+        m_axisLock = (mods & Qt::ShiftModifier) ? 0 : -1;
+
+        const int idx = qBound(0, m_owner->m_brushSizeIdx, 5);
+        if (m_strokeIsSpray) {
+            m_strokeKernelDim = kSprayDiameters[idx];
+            m_strokeKernel = buildSoftRadialBrush(m_strokeKernelDim, m_owner->m_hardness);
+            m_strokeStep = (idx == 0) ? 1.0 : (idx == 1 ? 2.0 : 4.0);
+        } else if (m_strokeIsErase) {
+            m_strokeKernelDim = kEraseDiameters[idx];
+            if (idx == 0) {
+                m_strokeKernel = {255};
+                m_strokeStep = 1.0;
+            } else {
+                m_strokeKernel = buildSoftRadialBrush(m_strokeKernelDim, m_owner->m_hardness);
+                m_strokeStep = (idx == 1) ? 1.0 : (idx == 2 ? 2.0 : 4.0);
+            }
+        } else {
+            m_strokeKernelDim = kPaintBrushes[idx].size;
+            m_strokeKernel.clear();
+            m_strokeStep = 1.0;
+        }
+
+        const QRect dirty = stampBrushIntoBuffer(px.x(), px.y());
+        flushStrokeRect(dirty);
+        m_owner->m_dirty = true;
+        update();
+        m_owner->updatePreviewAndStatus(px);
+    }
+
+    void continueBrushStroke(QPoint px) {
+        if (m_strokeBackup.isNull()) return;
+        // Exact GMS 1.4 DM_Brush Shift hor/vert lock (0xae854d)
+        if (m_axisLock >= 0) {
+            if (m_axisLock == 0) {
+                const int adx = std::abs(px.x() - m_startPx.x());
+                const int ady = std::abs(px.y() - m_startPx.y());
+                if (adx <= 1 && ady <= 1) return;
+                m_axisLock = (adx >= ady) ? 1 : 2;
+            }
+            if (m_axisLock == 1) px.setY(m_startPx.y());
+            else px.setX(m_startPx.x());
+        }
+
+        const double dx = double(px.x() - m_lastPx.x());
+        const double dy = double(px.y() - m_lastPx.y());
+        const double dist = std::hypot(dx, dy);
+        if (dist < m_strokeStep) return;
+
+        const double sx = dx * m_strokeStep / dist;
+        const double sy = dy * m_strokeStep / dist;
+        const int steps = qMax(1, int(std::floor(dist / m_strokeStep)));
+        double x = m_lastPx.x();
+        double y = m_lastPx.y();
+        QRect dirty;
+        for (int i = 0; i <= steps; ++i) {
+            dirty = dirty.united(stampBrushIntoBuffer(qRound(x), qRound(y)));
+            x += sx;
+            y += sy;
+        }
+        m_lastPx = px;
+        flushStrokeRect(dirty);
+        update();
+        m_owner->updatePreviewAndStatus(px);
+    }
+
+    QRect stampBrushIntoBuffer(int cx, int cy) {
+        const int w = m_strokeBackup.width();
+        const int h = m_strokeBackup.height();
+        QRect dirty;
+        if (!m_strokeIsSpray && !m_strokeIsErase) {
+            const int idx = qBound(0, m_owner->m_brushSizeIdx, 5);
+            const auto& bm = kPaintBrushes[idx];
+            const int x0 = cx - bm.offset;
+            const int y0 = cy - bm.offset;
+            for (int row = 0; row < bm.size; ++row) {
+                const int py = y0 + row;
+                if (py < 0 || py >= h) continue;
+                for (int col = 0; col < bm.size; ++col) {
+                    if (bm.rows[row][col] != '#') continue;
+                    const int px = x0 + col;
+                    if (px < 0 || px >= w) continue;
+                    m_strokeAlpha[py * w + px] = 255;
+                }
+            }
+            dirty = QRect(x0, y0, bm.size, bm.size).intersected(QRect(0, 0, w, h));
+        } else {
+            const int d = m_strokeKernelDim;
+            const int half = d / 2;
+            const int x0 = cx - half;
+            const int y0 = cy - half;
+            for (int ky = 0; ky < d; ++ky) {
+                const int py = y0 + ky;
+                if (py < 0 || py >= h) continue;
+                for (int kx = 0; kx < d; ++kx) {
+                    const int ba = m_strokeKernel[ky * d + kx];
+                    if (ba == 0) continue;
+                    const int px = x0 + kx;
+                    if (px < 0 || px >= w) continue;
+                    const int idx = py * w + px;
+                    const int oldA = m_strokeAlpha[idx];
+                    // Alpha-over accumulation into stroke buffer (matches GMS 1.4 0xae869c)
+                    m_strokeAlpha[idx] = static_cast<uchar>(oldA + ((255 - oldA) * ba + 127) / 255);
+                }
+            }
+            dirty = QRect(x0, y0, d, d).intersected(QRect(0, 0, w, h));
+        }
+        return dirty;
+    }
+
+    void flushStrokeRect(const QRect& dirty) {
+        if (dirty.isEmpty() || m_strokeBackup.isNull()) return;
+        QImage& dst = m_owner->activeImage();
+        const int w = dst.width();
+        const int opacity = m_owner->m_opacity;
+        const bool repl = m_owner->m_replaceMode;
+        for (int y = dirty.top(); y <= dirty.bottom(); ++y) {
+            const auto* bak = reinterpret_cast<const QRgb*>(m_strokeBackup.constScanLine(y));
+            auto* out = reinterpret_cast<QRgb*>(dst.scanLine(y));
+            for (int x = dirty.left(); x <= dirty.right(); ++x) {
+                const int sa = m_strokeAlpha[y * w + x];
+                if (sa == 0) continue;
+                if (m_strokeIsErase) {
+                    const int eraseA = (sa * opacity + 127) / 255;
+                    const int oldA = qAlpha(bak[x]);
+                    const int newA = (oldA * (255 - eraseA) + 127) / 255;
+                    out[x] = (newA <= 0) ? 0u : qRgba(qRed(bak[x]), qGreen(bak[x]), qBlue(bak[x]), newA);
+                } else if (repl) {
+                    out[x] = replaceWithCoverage(bak[x], m_strokeColor, opacity, sa);
+                } else {
+                    const int effA = (sa * opacity + 127) / 255;
+                    out[x] = blendPixel(bak[x], m_strokeColor, effA, false);
+                }
+            }
+        }
+    }
+
+    void pickColorAt(const QPoint& px, bool rightBtn) {
+        const QImage& img = m_owner->activeImage();
+        if (!img.rect().contains(px)) return;
+        const QColor picked = QColor::fromRgba(img.pixel(px));
+        if (rightBtn) {
+            m_owner->setRightEraseMode(false);
+            m_owner->m_rightColor = QColor(picked.red(), picked.green(), picked.blue());
+            m_owner->m_rightSwatch->setColor(m_owner->m_rightColor);
+        } else {
+            m_owner->m_leftColor = QColor(picked.red(), picked.green(), picked.blue());
+            m_owner->m_leftSwatch->setColor(m_owner->m_leftColor);
+        }
+        m_owner->m_opacity = picked.alpha();
+        m_owner->m_alphaSpin->setValue(m_owner->m_opacity);
+        m_owner->m_alphaBar->setValue(m_owner->m_opacity);
     }
 
     void applyFloodFill(const QPoint& seed, const QColor& col) {
@@ -980,7 +1975,6 @@ private:
                 const int nx = pt.x() + kDx[d], ny = pt.y() + kDy[d];
                 if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
                 if (vis[ny * w + nx]) continue;
-                if (!m_selMask.isNull() && qAlpha(m_selMask.pixel(nx, ny)) == 0) continue;
                 if (pixelsMatch(img.pixel(nx, ny), target, m_owner->m_tolerance, m_owner->m_colorOnly)) {
                     vis[ny * w + nx] = 1;
                     q.enqueue(QPoint(nx, ny));
@@ -989,12 +1983,12 @@ private:
         }
     }
 
-    void applyMagicWandSelect(const QPoint& seed) {
+    void applyMagicWandSelect(const QPoint& seed, bool subtract) {
         const QImage& img = m_owner->activeImage();
         const int w = img.width(), h = img.height();
         const QRgb target = img.pixel(seed);
-        m_selMask = QImage(w, h, QImage::Format_ARGB32);
-        m_selMask.fill(Qt::transparent);
+        ensureMaskSized();
+        const QRgb val = subtract ? 0u : 0xFFFFFFFFu;
 
         QVector<uchar> vis(w * h, 0);
         QQueue<QPoint> q;
@@ -1002,7 +1996,7 @@ private:
         vis[seed.y() * w + seed.x()] = 1;
         while (!q.isEmpty()) {
             const QPoint pt = q.dequeue();
-            m_selMask.setPixel(pt, 0xFFFFFFFFu);
+            m_selMask.setPixel(pt, val);
             static constexpr int kDx[4] = {1, -1, 0, 0};
             static constexpr int kDy[4] = {0, 0, 1, -1};
             for (int d = 0; d < 4; ++d) {
@@ -1014,35 +2008,24 @@ private:
                 }
             }
         }
-        recomputeSelectionBounds();
     }
 
-    void recomputeSelectionBounds() {
-        if (m_selMask.isNull()) { m_selRect = QRect(); return; }
-        int minX = m_selMask.width(), minY = m_selMask.height(), maxX = -1, maxY = -1;
-        for (int y = 0; y < m_selMask.height(); ++y) {
-            const auto* s = reinterpret_cast<const QRgb*>(m_selMask.constScanLine(y));
-            for (int x = 0; x < m_selMask.width(); ++x) {
-                if (qAlpha(s[x]) > 0) {
-                    minX = qMin(minX, x); minY = qMin(minY, y);
-                    maxX = qMax(maxX, x); maxY = qMax(maxY, y);
-                }
-            }
-        }
-        m_selRect = (maxX >= minX && maxY >= minY) ? QRect(QPoint(minX, minY), QPoint(maxX, maxY)) : QRect();
-    }
-
-    void renderShapePreview(const QPoint& endPx, const QColor& strokeCol, const QColor& fillCol) {
+    void renderShapePreview(const QPoint& rawEndPx,
+                            const QColor& strokeCol,
+                            const QColor& fillCol,
+                            Qt::KeyboardModifiers mods) {
         m_previewOverlay = m_owner->activeImage().copy();
         QPainter p(&m_previewOverlay);
         if (m_owner->m_replaceMode) {
             p.setCompositionMode(QPainter::CompositionMode_Source);
         }
-        const int penW = kBrushDiameters[qBound(0, m_owner->m_brushSizeIdx, 5)];
+        const int idx = qBound(0, m_owner->m_brushSizeIdx, 5);
         QColor sCol = strokeCol; sCol.setAlpha(m_owner->m_opacity);
         QColor fCol = fillCol;   fCol.setAlpha(m_owner->m_opacity);
 
         if (m_owner->m_tool == ToolLine) {
+            const int penW = idx * 2 + 1; // Exact GMS 1.4 DM_Line: 1, 3, 5, 7, 9, 11
+            const QPoint endPx = (mods & Qt::ShiftModifier) ? constrainLine45(m_startPx, rawEndPx) : rawEndPx;
             p.setRenderHint(QPainter::Antialiasing, m_owner->m_lineAA);
             p.setPen(QPen(sCol, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             p.setBrush(sCol);
@@ -1054,6 +2037,14 @@ private:
                 drawArrowHead(p, endPx, m_startPx, penW);
             }
         } else {
+            const int penW = qMax(1, idx * 2); // Exact GMS 1.4 DM_Shape outline width
+            QPoint endPx = (mods & Qt::ShiftModifier) ? constrainSquare(m_startPx, rawEndPx) : rawEndPx;
+            QPoint p0 = m_startPx;
+            if (mods & Qt::ControlModifier) {
+                // Exact GMS 1.4 DM_Shape Ctrl = draw from center (0xae7f4e)
+                p0 = QPoint(m_startPx.x() - (endPx.x() - m_startPx.x()),
+                            m_startPx.y() - (endPx.y() - m_startPx.y()));
+            }
             p.setRenderHint(QPainter::Antialiasing, m_owner->m_shapeAA);
             if (m_owner->m_shapeMode == 0) { // Outline only
                 p.setPen(QPen(sCol, penW));
@@ -1065,7 +2056,11 @@ private:
                 p.setPen(Qt::NoPen);
                 p.setBrush(sCol);
             }
-            const QRect r = QRect(m_startPx, endPx).normalized();
+            QRect r = QRect(p0, endPx).normalized();
+            // Qt's QPainter::drawRect/Ellipse/RoundedRect strokes to (x + w, y + h), 1px past r.right()/bottom()
+            if (m_owner->m_shapeMode != 2) {
+                r = QRect(r.left(), r.top(), qMax(0, r.width() - 1), qMax(0, r.height() - 1));
+            }
             if (m_owner->m_tool == ToolRectangle) {
                 p.drawRect(r);
             } else if (m_owner->m_tool == ToolEllipse) {
@@ -1077,16 +2072,20 @@ private:
         }
     }
 
-    void commitPolygon(const QColor& strokeCol, const QColor& fillCol) {
-        m_owner->pushUndoSnapshot();
-        QPainter p(&m_owner->activeImage());
+    void renderActivePolygonToImage() {
+        if (!m_drawingPoly || m_polyPoints.isEmpty() || m_polyBackup.isNull()) return;
+        QImage dst = m_polyBackup.copy();
+        QPainter p(&dst);
         if (m_owner->m_replaceMode) {
             p.setCompositionMode(QPainter::CompositionMode_Source);
         }
         p.setRenderHint(QPainter::Antialiasing, m_owner->m_shapeAA);
-        const int penW = kBrushDiameters[qBound(0, m_owner->m_brushSizeIdx, 5)];
-        QColor sCol = strokeCol; sCol.setAlpha(m_owner->m_opacity);
-        QColor fCol = fillCol;   fCol.setAlpha(m_owner->m_opacity);
+        const int idx = qBound(0, m_owner->m_brushSizeIdx, 5);
+        const int penW = idx * 2 + 1;
+        const QColor primary = m_polyRightBtn ? m_owner->m_rightColor : m_owner->m_leftColor;
+        const QColor secondary = m_polyRightBtn ? m_owner->m_leftColor : m_owner->m_rightColor;
+        QColor sCol = primary;   sCol.setAlpha(m_owner->m_opacity);
+        QColor fCol = secondary; fCol.setAlpha(m_owner->m_opacity);
         if (m_owner->m_shapeMode == 0) {
             p.setPen(QPen(sCol, penW)); p.setBrush(Qt::NoBrush);
         } else if (m_owner->m_shapeMode == 1) {
@@ -1094,30 +2093,61 @@ private:
         } else {
             p.setPen(Qt::NoPen); p.setBrush(sCol);
         }
-        p.drawPolygon(QPolygon(m_polyPoints));
+        if (m_polyPoints.size() == 2) {
+            p.setPen(QPen(sCol, penW));
+            p.drawLine(m_polyPoints[0], m_polyPoints[1]);
+        } else {
+            p.drawPolygon(QPolygon(m_polyPoints));
+        }
+        m_owner->activeImage() = dst;
         m_owner->m_dirty = true;
-        m_owner->updatePreviewAndStatus();
     }
 
     ImageEditorForm* m_owner = nullptr;
     bool m_dragging = false;
     bool m_activeButtonRight = false;
+    bool m_tempPicking = false;
     QPoint m_startPx;
     QPoint m_lastPx;
     QPoint m_hoverPx{-1, -1};
     QImage m_previewOverlay;
 
-    // Selection & floating paste layer
-    QImage m_selMask;
-    QRect m_selRect;
-    QImage m_floatingImg;
-    QPoint m_floatingPos;
-    bool m_draggingFloat = false;
-    QPoint m_floatGrabOffset;
+    // Single-stroke brush/spray/erase accumulation buffer
+    QImage m_strokeBackup;
+    QVector<uchar> m_strokeAlpha;
+    QVector<uchar> m_strokeKernel;
+    int m_strokeKernelDim = 1;
+    double m_strokeStep = 1.0;
+    QColor m_strokeColor = Qt::black;
+    bool m_strokeIsErase = false;
+    bool m_strokeIsSpray = false;
+    int m_axisLock = -1; // -1=free, 0=pending Shift, 1=horizontal, 2=vertical
 
-    // Polygon builder
+    // Selection & floating layer state (1:1 DM_Select)
+    SelState m_selState = SelNone;
+    QImage m_selMask;
+    QRect m_dragSelRect;
+    bool m_dragSelMoved = false;
+    QImage m_floatingImg;
+    QImage m_floatingMask;
+    QPoint m_floatingOffset;
+    QPoint m_floatGrabOffset;
+    QTimer* m_antsTimer = nullptr;
+    int m_antsPhase = 0;
+
+    // Floating live text state (1:1 DM_Text)
+    bool m_textActive = false;
+    QString m_textString;
+    QPoint m_textPos;
+    bool m_textRightBtn = false;
+    bool m_draggingText = false;
+    QPoint m_textGrabOffset;
+
+    // Live polygon builder (1:1 DM_Polygon)
+    QImage m_polyBackup;
     QVector<QPoint> m_polyPoints;
     bool m_drawingPoly = false;
+    bool m_polyRightBtn = false;
 };
 
 // ============================================================================
@@ -1269,7 +2299,7 @@ void ImageEditorForm::buildMenusAndToolBar() {
     m_actNext->setEnabled(m_multiFrame && m_currentFrame + 1 < m_frames.size());
     mFile->addSeparator();
     auto* actClose = mFile->addAction(skin.toolbarIcon(18), tr("&Close Saving Changes"), [this]() {
-        m_canvas->clearSelection(true);
+        m_canvas->commitAllActiveTools();
         m_acceptedClose = true;
         accept();
     });
@@ -1439,9 +2469,12 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
         toolGroup->addButton(btn, static_cast<int>(d.id));
         m_toolBtns[static_cast<int>(d.id)] = btn;
         connect(btn, &QToolButton::clicked, this, [this, t = d.id]() { setActiveTool(t); });
+        if (d.id == ToolErase) {
+            btn->installEventFilter(this);
+        }
     }
 
-    // --- SizeGroup (6, y, 90, 72) with Size0Btn..Size5Btn glyphs ---
+    // --- SizeGroup (6, 170, 90, 74) ALWAYS visible below ToolsBox (exact GMS 1.4 ImageEditorForm.dfm) ---
     m_sizeGroup = new QGroupBox(tr(" Size "), m_leftPanel);
     m_sizeGroup->setGeometry(6, 170, 90, 74);
     auto* szGrp = new QButtonGroup(this);
@@ -1457,10 +2490,13 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
             "TImageEditorForm_ImageEditorForm_TPanel_LeftPanel_TGroupBox_SizeGroup_TSpeedButton_Size%1Btn_Glyph_Data.png")
             .arg(i)));
         szGrp->addButton(b, i);
-        connect(b, &QToolButton::clicked, this, [this, i]() { m_brushSizeIdx = i; });
+        connect(b, &QToolButton::clicked, this, [this, i]() {
+            m_brushSizeIdx = i;
+            notifyToolOptionChanged();
+        });
     }
 
-    // --- HardnessGroup (6, y, 90, 55) ---
+    // --- HardnessGroup (6, 250, 90, 56) ---
     m_hardnessGroup = new QGroupBox(tr(" Hardness "), m_leftPanel);
     m_hardnessGroup->setGeometry(6, 250, 90, 56);
     auto* hardSpin = new QSpinBox(m_hardnessGroup);
@@ -1476,7 +2512,7 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
     });
     hardBar->onChanged = [this, hardSpin](int v) { m_hardness = v; hardSpin->setValue(v); };
 
-    // --- ShapeGroup (6, y, 90, 135) with SpeedButton8..10 (32x16 glyphs) ---
+    // --- ShapeGroup (6, 250, 90, 135) with SpeedButton8..10 (32x16 glyphs) ---
     m_shapeGroup = new QGroupBox(tr(" Shape "), m_leftPanel);
     m_shapeGroup->setGeometry(6, 250, 90, 135);
     auto* shGrp = new QButtonGroup(this);
@@ -1495,13 +2531,19 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
             "TImageEditorForm_ImageEditorForm_TPanel_LeftPanel_TGroupBox_ShapeGroup_TSpeedButton_SpeedButton%1_Glyph_Data.png")
             .arg(shGlyphs[i])));
         shGrp->addButton(b, i);
-        connect(b, &QToolButton::clicked, this, [this, i]() { m_shapeMode = i; });
+        connect(b, &QToolButton::clicked, this, [this, i]() {
+            m_shapeMode = i;
+            notifyToolOptionChanged();
+        });
     }
     auto* shAA = new QCheckBox(tr("Anti-alias"), m_shapeGroup);
     shAA->setGeometry(12, 108, 72, 17);
-    connect(shAA, &QCheckBox::toggled, this, [this](bool on) { m_shapeAA = on; });
+    connect(shAA, &QCheckBox::toggled, this, [this](bool on) {
+        m_shapeAA = on;
+        notifyToolOptionChanged();
+    });
 
-    // --- LineGroup (6, y, 90, 154) with SpeedButton1..4 (32x12 glyphs) ---
+    // --- LineGroup (6, 250, 90, 154) with SpeedButton1..4 (32x12 glyphs) ---
     m_lineGroup = new QGroupBox(tr(" Line "), m_leftPanel);
     m_lineGroup->setGeometry(6, 250, 90, 154);
     auto* lnGrp = new QButtonGroup(this);
@@ -1525,9 +2567,9 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
     lnAA->setGeometry(12, 129, 72, 17);
     connect(lnAA, &QCheckBox::toggled, this, [this](bool on) { m_lineAA = on; });
 
-    // --- FillGroup / Tolerance (6, y, 90, 80) ---
+    // --- FillGroup / Tolerance (6, 250, 90, 80) ---
     m_fillGroup = new QGroupBox(tr(" Tolerance "), m_leftPanel);
-    m_fillGroup->setGeometry(6, 170, 90, 80);
+    m_fillGroup->setGeometry(6, 250, 90, 80);
     auto* tolSpin = new QSpinBox(m_fillGroup);
     tolSpin->setRange(0, 64);
     tolSpin->setValue(m_tolerance);
@@ -1544,9 +2586,9 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
     tolBar->onChanged = [this, tolSpin](int v) { m_tolerance = v; tolSpin->setValue(v); };
     connect(colOnlyCheck, &QCheckBox::toggled, this, [this](bool on) { m_colorOnly = on; });
 
-    // --- FontGroup (6, y, 90, 97) with AlignLeft/Center/Right glyphs ---
+    // --- FontGroup (6, 250, 90, 97) with AlignLeft/Center/Right glyphs ---
     m_fontGroup = new QGroupBox(tr(" Font "), m_leftPanel);
-    m_fontGroup->setGeometry(6, 170, 90, 97);
+    m_fontGroup->setGeometry(6, 250, 90, 97);
     m_fontBtn = new QToolButton(m_fontGroup);
     m_fontBtn->setText(QStringLiteral("Aa"));
     m_fontBtn->setFont(m_textFont);
@@ -1557,7 +2599,10 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
         const QFont f = QFontDialog::getFont(&ok, m_textFont, this, tr("Select Text Font"));
         if (ok) {
             m_textFont = f;
-            m_fontBtn->setFont(f);
+            QFont previewFont = f;
+            if (previewFont.pointSize() > 24) previewFont.setPointSize(24);
+            m_fontBtn->setFont(previewFont);
+            notifyToolOptionChanged();
         }
     });
     auto* alGrp = new QButtonGroup(this);
@@ -1574,7 +2619,10 @@ void ImageEditorForm::buildLeftPanel(QWidget* parent) {
             "TImageEditorForm_ImageEditorForm_TPanel_LeftPanel_TGroupBox_FontGroup_TSpeedButton_%1_Glyph_Data.png")
             .arg(QLatin1String(alGlyphs[i]))));
         alGrp->addButton(b, i);
-        connect(b, &QToolButton::clicked, this, [this, i]() { m_textAlign = i; });
+        connect(b, &QToolButton::clicked, this, [this, i]() {
+            m_textAlign = i;
+            notifyToolOptionChanged();
+        });
     }
 }
 
@@ -1596,7 +2644,11 @@ void ImageEditorForm::buildRightPanel(QWidget* rightPanel) {
     m_leftSwatch->setToolTip(tr("Click to change the left drawing color"));
     m_leftSwatch->onClicked = [this]() {
         const QColor c = QColorDialog::getColor(m_leftColor, this, tr("Select Left Color"));
-        if (c.isValid()) { m_leftColor = c; m_leftSwatch->setColor(c); }
+        if (c.isValid()) {
+            m_leftColor = c;
+            m_leftSwatch->setColor(c);
+            notifyToolOptionChanged();
+        }
     };
 
     m_rightSwatch = new ColorSwatchWidget(colorGrp);
@@ -1604,22 +2656,41 @@ void ImageEditorForm::buildRightPanel(QWidget* rightPanel) {
     m_rightSwatch->setColor(m_rightColor);
     m_rightSwatch->setToolTip(tr("Click to change the right drawing color"));
     m_rightSwatch->onClicked = [this]() {
+        setRightEraseMode(false);
         const QColor c = QColorDialog::getColor(m_rightColor, this, tr("Select Right Color"));
-        if (c.isValid()) { m_rightColor = c; m_rightSwatch->setColor(c); }
+        if (c.isValid()) {
+            m_rightColor = c;
+            m_rightSwatch->setColor(c);
+            notifyToolOptionChanged();
+        }
     };
 
     m_paletteGrid = new PaletteGridWidget(&m_palette, colorGrp);
     m_paletteGrid->setGeometry(9, 63, 71, 94);
     m_paletteGrid->onColorPicked = [this](const QColor& c, bool isRight) {
-        if (isRight) { m_rightColor = c; m_rightSwatch->setColor(c); }
-        else { m_leftColor = c; m_leftSwatch->setColor(c); }
+        if (isRight) {
+            setRightEraseMode(false);
+            m_rightColor = c;
+            m_rightSwatch->setColor(c);
+        } else {
+            m_leftColor = c;
+            m_leftSwatch->setColor(c);
+        }
+        notifyToolOptionChanged();
     };
 
     auto* spectrum = new SpectrumWidget(colorGrp);
     spectrum->setGeometry(9, 163, 71, 94);
     spectrum->onColorPicked = [this](const QColor& c, bool isRight) {
-        if (isRight) { m_rightColor = c; m_rightSwatch->setColor(c); }
-        else { m_leftColor = c; m_leftSwatch->setColor(c); }
+        if (isRight) {
+            setRightEraseMode(false);
+            m_rightColor = c;
+            m_rightSwatch->setColor(c);
+        } else {
+            m_leftColor = c;
+            m_leftSwatch->setColor(c);
+        }
+        notifyToolOptionChanged();
     };
 
     // --- TransparencyGroup / Opacity (exact 6, 272, 92, 54) ---
@@ -1634,9 +2705,15 @@ void ImageEditorForm::buildRightPanel(QWidget* rightPanel) {
     m_alphaBar->setValue(m_opacity);
     m_alphaBar->setGeometry(9, 38, 73, 11);
     connect(m_alphaSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int v) {
-        m_opacity = v; m_alphaBar->setValue(v);
+        m_opacity = v;
+        m_alphaBar->setValue(v);
+        notifyToolOptionChanged();
     });
-    m_alphaBar->onChanged = [this](int v) { m_opacity = v; m_alphaSpin->setValue(v); };
+    m_alphaBar->onChanged = [this](int v) {
+        m_opacity = v;
+        m_alphaSpin->setValue(v);
+        notifyToolOptionChanged();
+    };
 
     // --- DrawModeGroup / Color Mode (exact 6, 330, 92, 56) ---
     auto* modeGrp = new QGroupBox(tr(" Color Mode "), rightPanel);
@@ -1646,7 +2723,10 @@ void ImageEditorForm::buildRightPanel(QWidget* rightPanel) {
     blendRad->setChecked(true);
     auto* replRad = new QRadioButton(tr("Replace"), modeGrp);
     replRad->setGeometry(9, 34, 74, 17);
-    connect(replRad, &QRadioButton::toggled, this, [this](bool on) { m_replaceMode = on; });
+    connect(replRad, &QRadioButton::toggled, this, [this](bool on) {
+        m_replaceMode = on;
+        notifyToolOptionChanged();
+    });
 
     // --- Onion Skin GroupBox (exact 6, 390, 92, 128) ---
     m_onionGroup = new QGroupBox(tr("Onion Skin"), rightPanel);
@@ -1697,60 +2777,81 @@ void ImageEditorForm::buildRightPanel(QWidget* rightPanel) {
 }
 
 void ImageEditorForm::updateToolOptionVisibility() {
-    m_sizeGroup->hide();
+    // Exact GMS 1.4 LeftPanel: SizeGroup stays visible at y=170; tool-specific group shows at y=250
+    m_sizeGroup->show();
     m_hardnessGroup->hide();
     m_shapeGroup->hide();
     m_lineGroup->hide();
     m_fillGroup->hide();
     m_fontGroup->hide();
 
-    int y = 170;
-    auto place = [&](QGroupBox* box) {
-        box->move(6, y);
+    auto placeBelowSize = [&](QGroupBox* box) {
+        box->move(6, 250);
         box->show();
-        y += box->height() + 6;
     };
 
     switch (m_tool) {
-    case ToolPaint:
-    case ToolErase:
-        place(m_sizeGroup);
-        break;
     case ToolSpray:
-    case ToolSelectSpray:
-        place(m_sizeGroup);
-        place(m_hardnessGroup);
+    case ToolErase:
+        placeBelowSize(m_hardnessGroup);
         break;
     case ToolLine:
-        place(m_sizeGroup);
-        place(m_lineGroup);
+        placeBelowSize(m_lineGroup);
         break;
     case ToolPolygon:
     case ToolRectangle:
     case ToolEllipse:
     case ToolRoundRect:
-        place(m_sizeGroup);
-        place(m_shapeGroup);
+        placeBelowSize(m_shapeGroup);
         break;
     case ToolFill:
     case ToolColorChange:
     case ToolSelectWand:
-        place(m_fillGroup);
+        placeBelowSize(m_fillGroup);
         break;
     case ToolText:
-        place(m_fontGroup);
+        placeBelowSize(m_fontGroup);
         break;
+    case ToolPaint:
     case ToolGetColor:
     case ToolSelectRect:
+    case ToolSelectSpray:
         break;
     }
 }
 
+void ImageEditorForm::setRightEraseMode(bool on) {
+    m_rightEraseMode = on;
+    if (m_rightSwatch) {
+        m_rightSwatch->setEraserMode(on);
+    }
+}
+
+void ImageEditorForm::notifyToolOptionChanged() {
+    if (m_canvas) {
+        m_canvas->refreshActiveOverlay();
+    }
+}
+
+void ImageEditorForm::setStatusHintOverride(const QString& hint) {
+    if (m_statusHintOverride == hint) return;
+    m_statusHintOverride = hint;
+    if (m_sbHint) {
+        const QString text = m_statusHintOverride.isEmpty() ? toolStatusHint(m_tool) : m_statusHintOverride;
+        m_sbHint->setText(QLatin1Char(' ') + text);
+    }
+}
+
 void ImageEditorForm::setActiveTool(Tool tool) {
-    if (m_canvas && tool != ToolSelectRect && tool != ToolSelectWand && tool != ToolSelectSpray) {
-        // Keep selection mask active for painting inside selection, only commit floating paste
+    // Exact GMS 1.4 IE.DrawStartClick: switching among SRect/SWand/SSpray preserves active selection!
+    if (m_canvas) {
+        const bool stayingInSelect = isSelectionTool(m_tool) && isSelectionTool(tool);
+        if (!stayingInSelect) {
+            m_canvas->commitAllActiveTools();
+        }
     }
     m_tool = tool;
+    m_statusHintOverride.clear();
     if (m_toolBtns[static_cast<int>(tool)]) {
         m_toolBtns[static_cast<int>(tool)]->setChecked(true);
     }
@@ -1773,7 +2874,12 @@ void ImageEditorForm::pushUndoSnapshot() {
 }
 
 void ImageEditorForm::undo() {
+    if (m_canvas && m_canvas->hasFloatingText()) {
+        m_canvas->cancelActiveText();
+        return;
+    }
     if (m_undoStack.isEmpty()) return;
+    if (m_canvas) m_canvas->discardTransientState();
     const UndoEntry prev = m_undoStack.takeLast();
     m_redoStack.append({m_currentFrame, activeImage().copy()});
     if (m_multiFrame && !m_scratchMode && prev.frameIndex >= 0 && prev.frameIndex < m_frames.size()) {
@@ -1787,6 +2893,7 @@ void ImageEditorForm::undo() {
 
 void ImageEditorForm::redo() {
     if (m_redoStack.isEmpty()) return;
+    if (m_canvas) m_canvas->discardTransientState();
     const UndoEntry next = m_redoStack.takeLast();
     m_undoStack.append({m_currentFrame, activeImage().copy()});
     if (m_multiFrame && !m_scratchMode && next.frameIndex >= 0 && next.frameIndex < m_frames.size()) {
@@ -1817,7 +2924,10 @@ void ImageEditorForm::updatePreviewAndStatus(const QPoint& hoverPx) {
         setWindowTitle(tr("Image Editor"));
     }
 
-    if (m_sbHint) m_sbHint->setText(QLatin1Char(' ') + toolStatusHint(m_tool));
+    if (m_sbHint) {
+        const QString hint = m_statusHintOverride.isEmpty() ? toolStatusHint(m_tool) : m_statusHintOverride;
+        m_sbHint->setText(QLatin1Char(' ') + hint);
+    }
     if (m_sbPos) {
         if (img.rect().contains(hoverPx)) {
             m_sbPos->setText(tr(" (%1,%2)").arg(hoverPx.x()).arg(hoverPx.y()));
@@ -1835,7 +2945,7 @@ void ImageEditorForm::updatePreviewAndStatus(const QPoint& hoverPx) {
 
 void ImageEditorForm::switchFrame(int newIndex) {
     if (!m_multiFrame || newIndex < 0 || newIndex >= m_frames.size()) return;
-    m_canvas->clearSelection(true);
+    m_canvas->commitAllActiveTools();
     m_currentFrame = newIndex;
     m_actPrev->setEnabled(m_currentFrame > 0);
     m_actNext->setEnabled(m_currentFrame + 1 < m_frames.size());
@@ -1843,9 +2953,14 @@ void ImageEditorForm::switchFrame(int newIndex) {
     updatePreviewAndStatus();
 }
 
-void ImageEditorForm::commitFloatingSelection() { m_canvas->clearSelection(true); }
-void ImageEditorForm::cancelSelection() { m_canvas->clearSelection(false); }
-void ImageEditorForm::selectAll() { m_canvas->selectEntireImage(); }
+void ImageEditorForm::commitFloatingSelection() { m_canvas->commitAllActiveTools(); }
+void ImageEditorForm::cancelSelection() { m_canvas->commitAllActiveTools(); }
+
+void ImageEditorForm::selectAll() {
+    setActiveTool(ToolSelectRect);
+    m_canvas->selectEntireImage();
+}
+
 void ImageEditorForm::deleteSelection() { m_canvas->deleteSelectedPixels(); }
 
 void ImageEditorForm::cutSelection() {
@@ -1863,7 +2978,13 @@ void ImageEditorForm::copySelection() {
 void ImageEditorForm::pasteFromClipboard() {
     const QImage img = QApplication::clipboard()->image();
     if (!img.isNull()) {
-        m_canvas->beginFloatingPaste(img);
+        setActiveTool(ToolSelectRect);
+        int vx = 0, vy = 0;
+        if (m_canvasScroll) {
+            if (auto* hbar = m_canvasScroll->horizontalScrollBar()) vx = qMax(0, hbar->value() / qMax(1, m_zoom));
+            if (auto* vbar = m_canvasScroll->verticalScrollBar()) vy = qMax(0, vbar->value() / qMax(1, m_zoom));
+        }
+        m_canvas->beginFloatingPaste(img, QPoint(vx, vy));
     }
 }
 
@@ -1874,11 +2995,18 @@ void ImageEditorForm::pasteFromFile() {
     if (path.isEmpty()) return;
     QImage img(path);
     if (!img.isNull()) {
-        m_canvas->beginFloatingPaste(img);
+        setActiveTool(ToolSelectRect);
+        int vx = 0, vy = 0;
+        if (m_canvasScroll) {
+            if (auto* hbar = m_canvasScroll->horizontalScrollBar()) vx = qMax(0, hbar->value() / qMax(1, m_zoom));
+            if (auto* vbar = m_canvasScroll->verticalScrollBar()) vy = qMax(0, vbar->value() / qMax(1, m_zoom));
+        }
+        m_canvas->beginFloatingPaste(img, QPoint(vx, vy));
     }
 }
 
 void ImageEditorForm::eraseToLeftColor() {
+    m_canvas->commitAllActiveTools();
     pushUndoSnapshot();
     QColor c = m_leftColor;
     c.setAlpha(m_opacity);
@@ -1987,6 +3115,16 @@ void ImageEditorForm::stepZoom(int direction) {
 }
 
 bool ImageEditorForm::eventFilter(QObject* watched, QEvent* event) {
+    // Exact GMS 1.4 EraseBtnMouseUp: right-clicking Erase tool toggles right-button erase mode in Paint tool
+    if (watched == m_toolBtns[static_cast<int>(ToolErase)] && event->type() == QEvent::MouseButtonRelease) {
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (me->button() == Qt::RightButton) {
+            setRightEraseMode(!m_rightEraseMode);
+            me->accept();
+            return true;
+        }
+    }
+
     const bool isCanvasArea = m_canvasScroll &&
                               (watched == m_canvasScroll->viewport() || watched == m_canvas);
     if (isCanvasArea) {
@@ -2000,10 +3138,12 @@ bool ImageEditorForm::eventFilter(QObject* watched, QEvent* event) {
             }
         } else if (event->type() == QEvent::MouseButtonPress) {
             auto* me = static_cast<QMouseEvent*>(event);
-            if (me->button() == Qt::MiddleButton) {
+            const bool panTrigger = (me->button() == Qt::MiddleButton)
+                                    || (m_spaceDown && me->button() == Qt::LeftButton);
+            if (panTrigger) {
                 auto* hbar = m_canvasScroll->horizontalScrollBar();
                 auto* vbar = m_canvasScroll->verticalScrollBar();
-                if ((hbar && hbar->maximum() > 0) || (vbar && vbar->maximum() > 0)) {
+                if ((hbar && hbar->maximum() > 0) || (vbar && vbar->maximum() > 0) || m_spaceDown) {
                     m_panning = true;
                     m_panLastGlobal = me->globalPosition().toPoint();
                     m_canvasScroll->viewport()->setCursor(Qt::ClosedHandCursor);
@@ -2027,7 +3167,7 @@ bool ImageEditorForm::eventFilter(QObject* watched, QEvent* event) {
             return true;
         } else if (event->type() == QEvent::MouseButtonRelease && m_panning) {
             auto* me = static_cast<QMouseEvent*>(event);
-            if (me->button() == Qt::MiddleButton) {
+            if (me->button() == Qt::MiddleButton || me->button() == Qt::LeftButton) {
                 m_panning = false;
                 m_canvasScroll->viewport()->unsetCursor();
                 if (m_canvas) {
@@ -2062,7 +3202,7 @@ void ImageEditorForm::onTransparencyBackground() {
 }
 
 void ImageEditorForm::onToggleScratchPage() {
-    m_canvas->clearSelection(true);
+    m_canvas->commitAllActiveTools();
     m_scratchMode = !m_scratchMode;
     m_actScratch->setChecked(m_scratchMode);
     m_canvas->syncCanvasSize();
@@ -2070,7 +3210,7 @@ void ImageEditorForm::onToggleScratchPage() {
 }
 
 void ImageEditorForm::applyTransformOrEffect(const std::function<QImage(const QImage&)>& fn) {
-    m_canvas->clearSelection(true);
+    m_canvas->commitAllActiveTools();
     pushUndoSnapshot();
     activeImage() = fn(activeImage());
     m_dirty = true;
@@ -2079,7 +3219,7 @@ void ImageEditorForm::applyTransformOrEffect(const std::function<QImage(const QI
 }
 
 void ImageEditorForm::runEffectDialog(ImageEffectDialog::Mode mode) {
-    m_canvas->clearSelection(true);
+    m_canvas->commitAllActiveTools();
     ImageEffectDialog dlg(mode, activeImage(), false, m_leftColor, m_rightColor, this);
     if (dlg.exec() == QDialog::Accepted) {
         applyTransformOrEffect([&dlg](const QImage& s) { return dlg.applyTo(s); });
@@ -2191,6 +3331,19 @@ void ImageEditorForm::onGradientFill() {
 }
 
 void ImageEditorForm::keyPressEvent(QKeyEvent* e) {
+    // Live Shift/Ctrl/Space modifier feedback (selection +/- cursor, Ctrl eyedropper, Space hand pan)
+    if (e->key() == Qt::Key_Space && !e->isAutoRepeat()) {
+        if (!qobject_cast<QLineEdit*>(focusWidget()) && !qobject_cast<QSpinBox*>(focusWidget())) {
+            m_spaceDown = true;
+            if (m_canvas) m_canvas->refreshCursor();
+            e->accept();
+            return;
+        }
+    }
+    if (e->key() == Qt::Key_Shift || e->key() == Qt::Key_Control) {
+        if (m_canvas) m_canvas->refreshCursor();
+    }
+
     const Qt::KeyboardModifiers cleanMods = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
     const QKeySequence pressed(QKeyCombination(cleanMods, static_cast<Qt::Key>(e->key())));
     const auto& kb = KeyBindingsManager::instance();
@@ -2228,8 +3381,14 @@ void ImageEditorForm::keyPressEvent(QKeyEvent* e) {
     }
 
     if (e->modifiers() == Qt::NoModifier) {
+        const bool inNumericEdit = (qobject_cast<QLineEdit*>(focusWidget()) != nullptr
+                                    || qobject_cast<QSpinBox*>(focusWidget()) != nullptr);
+        if (!inNumericEdit) {
+            if (e->key() == Qt::Key_1 && m_multiFrame) { switchFrame(m_currentFrame - 1); return; }
+            if (e->key() == Qt::Key_2 && m_multiFrame) { switchFrame(m_currentFrame + 1); return; }
+        }
         switch (e->key()) {
-        case Qt::Key_Escape: cancelSelection(); return;
+        case Qt::Key_Escape: commitFloatingSelection(); return;
         case Qt::Key_Return:
         case Qt::Key_Enter: commitFloatingSelection(); return;
         case Qt::Key_Left:  m_canvas->nudgeFloating(-1, 0); return;
@@ -2242,8 +3401,18 @@ void ImageEditorForm::keyPressEvent(QKeyEvent* e) {
     QDialog::keyPressEvent(e);
 }
 
+void ImageEditorForm::keyReleaseEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Space && !e->isAutoRepeat()) {
+        m_spaceDown = false;
+        if (m_canvas) m_canvas->refreshCursor();
+    } else if (e->key() == Qt::Key_Shift || e->key() == Qt::Key_Control) {
+        if (m_canvas) m_canvas->refreshCursor();
+    }
+    QDialog::keyReleaseEvent(e);
+}
+
 void ImageEditorForm::closeEvent(QCloseEvent* event) {
-    if (!m_acceptedClose && m_dirty) {
+    if (!m_acceptedClose && (m_dirty || (m_canvas && (m_canvas->hasFloatingText() || m_canvas->hasSelection())))) {
         const auto reply = VclMessageBox::question(
             this, tr("Image Editor"),
             tr("Save changes to the image before closing?"),
@@ -2254,7 +3423,7 @@ void ImageEditorForm::closeEvent(QCloseEvent* event) {
             return;
         }
         if (reply == QMessageBox::Yes) {
-            m_canvas->clearSelection(true);
+            m_canvas->commitAllActiveTools();
             m_acceptedClose = true;
             accept();
             return;

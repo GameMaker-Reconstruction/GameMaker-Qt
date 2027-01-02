@@ -64,6 +64,7 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
@@ -80,6 +81,9 @@ private:
     void buildRightPanel(QWidget* parent);
     void updateToolOptionVisibility();
     void setActiveTool(Tool tool);
+    void setRightEraseMode(bool on);
+    void notifyToolOptionChanged();
+    void setStatusHintOverride(const QString& hint);
 
     // Document & Undo/Redo
     QImage& activeImage();
@@ -164,9 +168,10 @@ private:
     Tool m_tool = ToolPaint;
     QColor m_leftColor = Qt::black;
     QColor m_rightColor = Qt::white;
+    bool m_rightEraseMode = false; // Right-click EraseBtn toggles right-mouse erasing in Paint tool
     int m_opacity = 255;
     bool m_replaceMode = false; // false=Blend, true=Replace
-    int m_brushSizeIdx = 0;     // 0..5 -> radii {1, 2, 4, 6, 9, 13}
+    int m_brushSizeIdx = 0;     // 0..5 (Paint masks 1..16, Spray 4..64, SelectSpray radius 1..32)
     int m_hardness = 128;       // 0..255
     int m_shapeMode = 1;        // 0=Outline, 1=Outline+Fill, 2=Filled
     bool m_shapeAA = false;
@@ -176,6 +181,7 @@ private:
     bool m_colorOnly = false;
     QFont m_textFont = QFont(QStringLiteral("Arial"), 12);
     int m_textAlign = 0;        // 0=Left, 1=Center, 2=Right
+    QString m_statusHintOverride;
 
     // Onion skin state
     int m_onionAlpha = 64;
@@ -188,6 +194,7 @@ private:
     GridSettings m_gridSettings;
     bool m_showPreview = true;
     bool m_panning = false;
+    bool m_spaceDown = false;
     QPoint m_panLastGlobal;
     QVector<QColor> m_palette;
 

@@ -30,6 +30,28 @@ QString toGmxPath(const QString& rel) {
     return out;
 }
 
+QString sanitizeIncludedRelPath(const IncludedFileResource& inc) {
+    auto cleanOne = [](QString p) -> QString {
+        p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (QFileInfo(p).isAbsolute() || (p.size() >= 2 && p[1] == QLatin1Char(':'))) {
+            p = QFileInfo(p).fileName();
+        }
+        while (p.startsWith(QLatin1Char('/'))) p.remove(0, 1);
+        if (p.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) p.remove(0, 10);
+        const QStringList parts = p.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        QStringList safe;
+        for (const QString& seg : parts) {
+            if (seg != QStringLiteral(".") && seg != QStringLiteral("..")) safe.append(seg);
+        }
+        return safe.join(QLatin1Char('/'));
+    };
+
+    QString rel = cleanOne(inc.filePath);
+    if (rel.isEmpty()) rel = cleanOne(inc.origName);
+    if (rel.isEmpty()) rel = cleanOne(inc.name);
+    return rel;
+}
+
 bool gmBool(const QString& s, bool def = false) {
     if (s.isEmpty()) return def;
     if (s == QStringLiteral("-1") || s == QStringLiteral("1") || s.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0) {
@@ -458,6 +480,13 @@ void readGmxDatafilesTree(QXmlStreamReader& xml,
                 }
             }
             if (filename.isEmpty()) filename = inc.name;
+            {
+                QString fnNorm = filename;
+                fnNorm.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                if (QFileInfo(fnNorm).isAbsolute() || (fnNorm.size() >= 2 && fnNorm[1] == QLatin1Char(':'))) {
+                    filename = QFileInfo(fnNorm).fileName();
+                }
+            }
             const QString relPath = relSubdir.isEmpty()
                 ? filename
                 : (relSubdir + QLatin1Char('/') + filename);
@@ -2333,14 +2362,14 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
     if (writeIncludedFiles) {
         for (const auto& inc : project.includedFiles) {
             if (inc.exists || !inc.data.isEmpty()) {
-                QString rel = inc.filePath.isEmpty() ? (inc.origName.isEmpty() ? inc.name : inc.origName) : inc.filePath;
-                rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
-                if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
-                if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
+                const QString rel = sanitizeIncludedRelPath(inc);
+                if (rel.isEmpty()) continue;
                 QString disp = QStringLiteral("datafiles\\") + rel;
                 disp.replace(QLatin1Char('/'), QLatin1Char('\\'));
                 reportItem(disp);
-                writeBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + rel), inc.data);
+                if (!writeBinaryFile(rootDir.filePath(QStringLiteral("datafiles/") + rel), inc.data)) {
+                    res.warnings.append(QStringLiteral("Failed to write included file: datafiles/%1").arg(rel));
+                }
             }
         }
     }
@@ -2532,17 +2561,20 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
         for (const QString& delRelRaw : ds.deletedResources.value(ResourceCategory::IncludedFiles)) {
             QString rel = delRelRaw;
             rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
-            if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
+            if (QFileInfo(rel).isAbsolute() || (rel.size() >= 2 && rel[1] == QLatin1Char(':'))) {
+                continue;
+            }
+            while (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
             if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
+            if (rel.isEmpty() || rel.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+                continue;
+            }
             bool stillActive = false;
             for (const auto& inc : project.includedFiles) {
-                QString cur = inc.filePath.isEmpty() ? inc.name : inc.filePath;
-                cur.replace(QLatin1Char('\\'), QLatin1Char('/'));
-                if (cur.startsWith(QLatin1Char('/'))) cur.remove(0, 1);
-                if (cur.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) cur.remove(0, 10);
+                const QString cur = sanitizeIncludedRelPath(inc);
                 if (cur.compare(rel, Qt::CaseInsensitive) == 0) { stillActive = true; break; }
             }
-            if (!stillActive && !rel.isEmpty()) {
+            if (!stillActive) {
                 removeIfExists(rootDir.filePath(QStringLiteral("datafiles/") + rel));
             }
         }
@@ -2605,7 +2637,12 @@ ProjectIoResult GmxBackend::save(const QString& path, const Project& project, co
                 }
             }
             w.writeEndElement();
-            w.writeTextElement(QStringLiteral("filename"), inc.origName.isEmpty() ? inc.name : inc.origName);
+            QString fnOut = inc.origName.isEmpty() ? inc.name : inc.origName;
+            fnOut.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (QFileInfo(fnOut).isAbsolute() || (fnOut.size() >= 2 && fnOut[1] == QLatin1Char(':'))) {
+                fnOut = QFileInfo(fnOut).fileName();
+            }
+            w.writeTextElement(QStringLiteral("filename"), fnOut);
             w.writeEndElement();
         };
 

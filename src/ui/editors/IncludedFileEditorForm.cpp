@@ -193,12 +193,27 @@ void IncludedFileEditorDialog::onLoadFile() {
     if (path.isEmpty()) return;
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return;
+    const bool wasPlaceholder = m_working.data.isEmpty() &&
+                                m_nameEdit->text().trimmed().startsWith(QStringLiteral("datafile"));
     m_working.data = f.readAll();
     m_working.size = static_cast<quint32>(m_working.data.size());
-    m_working.filePath = path;
+    m_working.exists = true;
+
+    // Preserve any existing relative group subfolder, never store an absolute host path in filePath
+    QString existingDir;
+    if (!m_working.filePath.isEmpty()) {
+        QString fp = m_working.filePath;
+        fp.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (!QFileInfo(fp).isAbsolute() && !(fp.size() >= 2 && fp[1] == QLatin1Char(':'))) {
+            const int slash = fp.lastIndexOf(QLatin1Char('/'));
+            if (slash > 0) existingDir = fp.left(slash);
+        }
+    }
+
     const QString fn = QFileInfo(path).fileName();
     m_working.origName = fn;
-    if (m_nameEdit->text().trimmed().isEmpty()) {
+    m_working.filePath = existingDir.isEmpty() ? fn : (existingDir + QLatin1Char('/') + fn);
+    if (m_nameEdit->text().trimmed().isEmpty() || wasPlaceholder) {
         m_nameEdit->setText(fn);
     }
     m_origLabel->setText(tr("Original File: %1").arg(fn));
@@ -211,8 +226,21 @@ void IncludedFileEditorDialog::onAccept() {
         VclMessageBox::warning(this, tr("Included File"), tr("File name cannot be empty."));
         return;
     }
+    QString existingDir;
+    if (!m_working.filePath.isEmpty()) {
+        QString fp = m_working.filePath;
+        fp.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (!QFileInfo(fp).isAbsolute() && !(fp.size() >= 2 && fp[1] == QLatin1Char(':'))) {
+            const int slash = fp.lastIndexOf(QLatin1Char('/'));
+            if (slash > 0) existingDir = fp.left(slash);
+        }
+    }
+    const QString bareName = QFileInfo(name).fileName();
     m_working.name = name;
-    if (m_working.origName.isEmpty()) m_working.origName = name;
+    m_working.origName = bareName.isEmpty() ? name : bareName;
+    m_working.filePath = existingDir.isEmpty()
+                             ? m_working.origName
+                             : (existingDir + QLatin1Char('/') + m_working.origName);
 
     if (m_dialect == ProjectDialect::GMS14 && m_targetList) {
         qint64 mask = 0;

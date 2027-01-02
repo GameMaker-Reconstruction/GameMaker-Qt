@@ -1,6 +1,7 @@
 #include "core/ProjectModel.h"
 
 #include <algorithm>
+#include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QUuid>
@@ -813,7 +814,30 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
         break;
     case ResourceCategory::IncludedFiles:
         for (auto& f : includedFiles) {
-            if (f.name == oldName) { f.name = newName; ok = true; break; }
+            if (f.name == oldName) {
+                const QString oldRel = f.filePath.isEmpty() ? f.name : f.filePath;
+                QString existingDir;
+                if (!f.filePath.isEmpty()) {
+                    QString fp = f.filePath;
+                    fp.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                    if (!QFileInfo(fp).isAbsolute() && !(fp.size() >= 2 && fp[1] == QLatin1Char(':'))) {
+                        const int slash = fp.lastIndexOf(QLatin1Char('/'));
+                        if (slash > 0) existingDir = fp.left(slash);
+                    }
+                }
+                const QString bareNew = QFileInfo(newName).fileName();
+                f.name = newName;
+                f.origName = bareNew.isEmpty() ? newName : bareNew;
+                f.filePath = existingDir.isEmpty()
+                                 ? f.origName
+                                 : (existingDir + QLatin1Char('/') + f.origName);
+                if (!oldRel.isEmpty() && oldRel != f.filePath) {
+                    dirtyState.markResourceDeleted(ResourceCategory::IncludedFiles, oldRel);
+                }
+                dirtyState.includedFilesDirty = true;
+                ok = true;
+                break;
+            }
         }
         break;
     case ResourceCategory::Extensions:
@@ -871,7 +895,11 @@ bool Project::renameResource(ResourceCategory cat, const QString& oldName, const
             trees[cat].renameResource(oldName, newName);
         }
         dirty = true;
-        dirtyState.markResourceRenamed(cat, oldName, newName);
+        if (cat == ResourceCategory::IncludedFiles) {
+            dirtyState.markCategoryTreeDirty(cat);
+        } else {
+            dirtyState.markResourceRenamed(cat, oldName, newName);
+        }
     }
     return ok;
 }

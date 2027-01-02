@@ -39,9 +39,7 @@ protected:
 // Interactive right preview canvas showing checkerboard + subimage + draggable origin crosshair
 class SpriteEditorForm::SpritePreviewCanvas : public QWidget {
 public:
-    explicit SpritePreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
-        setCursor(Qt::CrossCursor);
-    }
+    explicit SpritePreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {}
 
     void setPreview(const QImage& img, int ox, int oy) {
         m_img = img;
@@ -92,14 +90,24 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton && !m_img.isNull() && onOriginPicked) {
+        if (e->button() == Qt::LeftButton && !m_img.isNull() && onOriginPicked &&
+            QRect(0, 0, m_img.width(), m_img.height()).contains(e->pos())) {
+            m_draggingOrigin = true;
             onOriginPicked(e->pos().x(), e->pos().y());
+        } else if (e->button() == Qt::LeftButton) {
+            m_draggingOrigin = false;
         }
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
-        if ((e->buttons() & Qt::LeftButton) && !m_img.isNull() && onOriginPicked) {
+        if (m_draggingOrigin && (e->buttons() & Qt::LeftButton) && !m_img.isNull() && onOriginPicked) {
             onOriginPicked(e->pos().x(), e->pos().y());
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton) {
+            m_draggingOrigin = false;
         }
     }
 
@@ -107,6 +115,7 @@ private:
     QImage m_img;
     int m_ox = 0;
     int m_oy = 0;
+    bool m_draggingOrigin = false;
 };
 
 SpriteEditorForm::SpriteEditorForm(const QString& resourceKey,

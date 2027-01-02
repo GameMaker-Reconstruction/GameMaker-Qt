@@ -1829,10 +1829,23 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         if (!maskAllowsTarget(inc.configCopyToMask, cfgName, options.targetMask)) {
             continue;
         }
-        QString rel = inc.filePath.isEmpty() ? (inc.origName.isEmpty() ? inc.name : inc.origName) : inc.filePath;
-        rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
-        if (rel.startsWith(QLatin1Char('/'))) rel.remove(0, 1);
-        if (rel.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) rel.remove(0, 10);
+        auto cleanRel = [](QString p) -> QString {
+            p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (QFileInfo(p).isAbsolute() || (p.size() >= 2 && p[1] == QLatin1Char(':'))) {
+                p = QFileInfo(p).fileName();
+            }
+            while (p.startsWith(QLatin1Char('/'))) p.remove(0, 1);
+            if (p.startsWith(QStringLiteral("datafiles/"), Qt::CaseInsensitive)) p.remove(0, 10);
+            const QStringList parts = p.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            QStringList safe;
+            for (const QString& seg : parts) {
+                if (seg != QStringLiteral(".") && seg != QStringLiteral("..")) safe.append(seg);
+            }
+            return safe.join(QLatin1Char('/'));
+        };
+        QString rel = cleanRel(inc.filePath);
+        if (rel.isEmpty()) rel = cleanRel(inc.origName);
+        if (rel.isEmpty()) rel = cleanRel(inc.name);
         if (rel.isEmpty()) continue;
 
         QByteArray payload = inc.data;
@@ -1840,7 +1853,10 @@ CompileResult Gms14IffBackend::compile(const Project& project, const CompileOpti
         if (payload.isEmpty() && !project.filePath.isEmpty()) {
             QString diskSrc = projRootDir.filePath(QStringLiteral("datafiles/") + rel);
             if (!QFileInfo::exists(diskSrc) && !inc.origName.isEmpty()) {
-                diskSrc = projRootDir.filePath(QStringLiteral("datafiles/") + inc.origName);
+                const QString origRel = cleanRel(inc.origName);
+                if (!origRel.isEmpty()) {
+                    diskSrc = projRootDir.filePath(QStringLiteral("datafiles/") + origRel);
+                }
             }
             if (QFileInfo::exists(diskSrc)) {
                 QFile sf(diskSrc);

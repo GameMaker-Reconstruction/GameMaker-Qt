@@ -1686,6 +1686,10 @@ QString MainWindow::createResourceAndOpen(ResourceCategory cat, QTreeWidgetItem*
 }
 
 void MainWindow::onCreateResource(ResourceCategory cat, QTreeWidgetItem* parentGroup) {
+    if (cat == ResourceCategory::IncludedFiles && m_profile.hasIncludedFilesTree) {
+        onAddExistingResource(ResourceCategory::IncludedFiles, parentGroup);
+        return;
+    }
     createResourceAndOpen(cat, parentGroup);
 }
 
@@ -1785,6 +1789,71 @@ void MainWindow::onRenameResourceAttempted(ResourceCategory cat,
 
 void MainWindow::onTreeStructureChanged(ResourceCategory cat) {
     m_project.trees.insert(cat, m_resourceTree->exportCategoryTree(cat));
+    if (cat == ResourceCategory::IncludedFiles) {
+        // Sync each included file's relative filePath with its current folder path in the tree
+        const auto* dfTree = m_project.findCategoryTree(ResourceCategory::IncludedFiles);
+        if (dfTree) {
+            QVector<QPair<QString, QString>> treeEntries; // (name, subdir)
+            std::function<void(const QString&, const QVector<ResourceTreeNode>&)> walk =
+                [&](const QString& sub, const QVector<ResourceTreeNode>& nodes) {
+                    for (const auto& n : nodes) {
+                        if (n.isGroup) {
+                            const QString childSub = sub.isEmpty() ? n.name : (sub + QLatin1Char('/') + n.name);
+                            walk(childSub, n.children);
+                        } else if (!n.name.isEmpty()) {
+                            treeEntries.append({n.name, sub});
+                        }
+                    }
+                };
+            walk(QString(), dfTree->children);
+
+            QVector<bool> entryClaimed(treeEntries.size(), false);
+            QVector<bool> incMatched(m_project.includedFiles.size(), false);
+
+            // First pass: keep included files whose current subdir/name still matches a tree entry
+            for (int i = 0; i < m_project.includedFiles.size(); ++i) {
+                const auto& inc = m_project.includedFiles[i];
+                QString curFp = inc.filePath;
+                curFp.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                const int slash = curFp.lastIndexOf(QLatin1Char('/'));
+                const QString curSub = (slash > 0) ? curFp.left(slash) : QString();
+                for (int j = 0; j < treeEntries.size(); ++j) {
+                    if (!entryClaimed[j] && treeEntries[j].first == inc.name &&
+                        treeEntries[j].second.compare(curSub, Qt::CaseInsensitive) == 0) {
+                        entryClaimed[j] = true;
+                        incMatched[i] = true;
+                        break;
+                    }
+                }
+            }
+
+            // Second pass: update moved/regrouped included files to their new tree subdir
+            for (int i = 0; i < m_project.includedFiles.size(); ++i) {
+                if (incMatched[i]) continue;
+                auto& inc = m_project.includedFiles[i];
+                int matchIdx = -1;
+                for (int j = 0; j < treeEntries.size(); ++j) {
+                    if (!entryClaimed[j] && treeEntries[j].first == inc.name) {
+                        matchIdx = j;
+                        break;
+                    }
+                }
+                if (matchIdx < 0) continue;
+                entryClaimed[matchIdx] = true;
+                const QString sub = treeEntries[matchIdx].second;
+                const QString bare = QFileInfo(inc.origName.isEmpty() ? inc.name : inc.origName).fileName();
+                const QString leaf = bare.isEmpty() ? inc.name : bare;
+                const QString nextRel = sub.isEmpty() ? leaf : (sub + QLatin1Char('/') + leaf);
+                const QString prevRel = inc.filePath.isEmpty() ? leaf : inc.filePath;
+                if (prevRel.compare(nextRel, Qt::CaseInsensitive) != 0) {
+                    m_project.dirtyState.markResourceDeleted(ResourceCategory::IncludedFiles, prevRel);
+                    inc.filePath = nextRel;
+                    inc.origName = leaf;
+                    m_project.dirtyState.includedFilesDirty = true;
+                }
+            }
+        }
+    }
     m_project.dirtyState.markCategoryTreeDirty(cat);
     markProjectDirty();
 }
@@ -2090,27 +2159,59 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
         return m_project.generateUniqueName(cat);
     };
 
+    auto includedGroupSubdir = [](QTreeWidgetItem* grp) -> QString {
+        QStringList parts;
+        for (QTreeWidgetItem* cur = grp; cur; cur = cur->parent()) {
+            const int kind = cur->data(0, Qt::UserRole + 1).toInt();
+            if (kind == 2) { // NodeGroup
+                parts.prepend(cur->text(0));
+            } else {
+                break;
+            }
+        }
+        return parts.join(QLatin1Char('/'));
+    };
+
     auto addIncludedFile = [&](const QString& filePath, QTreeWidgetItem* grp) -> bool {
         const QFileInfo fi(filePath);
         QFile f(filePath);
         if (!f.open(QIODevice::ReadOnly)) return false;
+        const QString fileName = fi.fileName();
+        QTreeWidgetItem* dest = (targetCategory == ResourceCategory::IncludedFiles) ? grp : nullptr;
+        const QString subdir = includedGroupSubdir(dest);
+        const QString relPath = subdir.isEmpty() ? fileName : (subdir + QLatin1Char('/') + fileName);
+
         IncludedFileResource inc;
-        inc.name = fi.fileName();
-        inc.origName = filePath;
-        inc.filePath = fi.fileName();
+        inc.name = fileName;
+        inc.origName = fileName;
+        inc.filePath = relPath;
         inc.data = f.readAll();
         inc.size = static_cast<quint32>(inc.data.size());
         inc.store = true;
         inc.exists = true;
         inc.configCopyToMask.insert(m_project.activeConfigName, -1);
-        m_project.includedFiles.append(std::move(inc));
+
+        // Replace existing included file if the exact same relative path already exists
+        int existingIdx = -1;
+        for (int i = 0; i < m_project.includedFiles.size(); ++i) {
+            QString cur = m_project.includedFiles[i].filePath;
+            cur.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            if (cur.compare(relPath, Qt::CaseInsensitive) == 0) {
+                existingIdx = i;
+                break;
+            }
+        }
+        if (existingIdx >= 0) {
+            m_project.includedFiles[existingIdx] = std::move(inc);
+        } else {
+            m_project.includedFiles.append(std::move(inc));
+            m_resourceTree->addResourceItem(ResourceCategory::IncludedFiles, fileName, dest);
+        }
         m_project.dirtyState.includedFilesDirty = true;
         m_project.dirtyState.markCategoryTreeDirty(ResourceCategory::IncludedFiles);
-        QTreeWidgetItem* dest = (targetCategory == ResourceCategory::IncludedFiles) ? grp : nullptr;
-        m_resourceTree->addResourceItem(ResourceCategory::IncludedFiles, fi.fileName(), dest);
         m_project.trees.insert(ResourceCategory::IncludedFiles,
                                m_resourceTree->exportCategoryTree(ResourceCategory::IncludedFiles));
-        m_compileForm->appendCompileLine(tr("Added included file '%1'.").arg(fi.fileName()));
+        m_compileForm->appendCompileLine(tr("Added included file '%1'.").arg(relPath));
         return true;
     };
 
@@ -2130,11 +2231,15 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
         const QString lowerName = fi.fileName().toLower();
         const QString ext = fi.suffix().toLower();
 
-        // 1. Project files (.project.gmx / .gm82 / .gm81 / .gmk) -> open directly
-        if (lowerName.endsWith(QStringLiteral(".project.gmx")) ||
-            ext == QStringLiteral("gm82") || ext == QStringLiteral("gm81") || ext == QStringLiteral("gmk")) {
-            openProjectFile(filePath);
-            return;
+        // 1. Dropped/added explicitly onto Included Files -> add any file directly as Included File
+        if (targetCategory == ResourceCategory::IncludedFiles) {
+            if (addIncludedFile(filePath, targetGroup)) {
+                anyImported = true;
+                lastCat = ResourceCategory::IncludedFiles;
+                lastResName = fi.fileName();
+                importedResources.append({ResourceCategory::IncludedFiles, fi.fileName()});
+            }
+            continue;
         }
 
         // 2. Dropped directly onto a GMS Extension -> add as ExtensionFile
@@ -2161,15 +2266,12 @@ void MainWindow::importExternalFiles(const QStringList& filePaths,
             continue;
         }
 
-        // 3. Dropped explicitly onto Included Files -> add directly as Included File
-        if (targetCategory == ResourceCategory::IncludedFiles) {
-            if (addIncludedFile(filePath, targetGroup)) {
-                anyImported = true;
-                lastCat = ResourceCategory::IncludedFiles;
-                lastResName = fi.fileName();
-                importedResources.append({ResourceCategory::IncludedFiles, fi.fileName()});
-            }
-            continue;
+        // 3. Project files (.project.gmx / .gm82 / .gm81 / .gmk) dropped onto the IDE -> open directly
+        if (promptResourceType &&
+            (lowerName.endsWith(QStringLiteral(".project.gmx")) ||
+             ext == QStringLiteral("gm82") || ext == QStringLiteral("gm81") || ext == QStringLiteral("gmk"))) {
+            openProjectFile(filePath);
+            return;
         }
 
         // 3b. Native GMS 1.4 single-resource XML files (*.XXX.gmx)

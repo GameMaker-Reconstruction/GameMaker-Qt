@@ -216,8 +216,12 @@ CodeActionEditorForm::CodeActionEditorForm(const QString& resourceKey,
     connect(m_editor, &CodeEditorWidget::syntaxErrorsChanged, m_errorBar, &CodeErrorBar::setErrors);
     connect(m_errorBar, &CodeErrorBar::errorClicked, m_editor, &CodeEditorWidget::jumpToLineColumn);
 
-    connect(actUndo, &QAction::triggered, m_editor, &QPlainTextEdit::undo);
-    connect(actRedo, &QAction::triggered, m_editor, &QPlainTextEdit::redo);
+    connect(actUndo, &QAction::triggered, m_editor, &CodeEditorWidget::performUndo);
+    connect(actRedo, &QAction::triggered, m_editor, &CodeEditorWidget::performRedo);
+    actUndo->setEnabled(m_editor->document()->isUndoAvailable());
+    actRedo->setEnabled(m_editor->document()->isRedoAvailable());
+    connect(m_editor, &QPlainTextEdit::undoAvailable, actUndo, &QAction::setEnabled);
+    connect(m_editor, &QPlainTextEdit::redoAvailable, actRedo, &QAction::setEnabled);
     connect(actCut, &QAction::triggered, m_editor, &QPlainTextEdit::cut);
     connect(actCopy, &QAction::triggered, m_editor, &QPlainTextEdit::copy);
     connect(actPaste, &QAction::triggered, m_editor, &QPlainTextEdit::paste);

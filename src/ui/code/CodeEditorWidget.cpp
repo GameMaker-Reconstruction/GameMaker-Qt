@@ -1106,7 +1106,10 @@ CodeEditorWidget::CodeEditorWidget(QWidget* parent) : QPlainTextEdit(parent) {
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditorWidget::updateCalltip);
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditorWidget::scheduleSyntaxCheck);
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditorWidget::updateActiveIndentScope);
-    connect(this, &QPlainTextEdit::textChanged, this, [this]() { syncDocumentEnums(false); });
+    connect(this, &QPlainTextEdit::textChanged, this, &CodeEditorWidget::scheduleSyncDocumentEnums);
+    connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!m_findHighlightQuery.isEmpty()) updateExtraSelections();
+    });
 
     updateLineNumberAreaWidth(0);
 }
@@ -1226,6 +1229,19 @@ void CodeEditorWidget::rebuildProjectEnums() {
     }
     prescanner.resolveEnums(tmpSyms);
     m_projectCompiledEnums = std::move(tmpSyms.enums);
+}
+
+void CodeEditorWidget::scheduleSyncDocumentEnums() {
+    if (m_language != CodeLanguage::Gml || m_dialect != ProjectDialect::GMS14 || m_enumSyncPending) {
+        return;
+    }
+    m_enumSyncPending = true;
+    // Defer enum extraction + highlighter rehighlight() to the next event-loop tick so we never
+    // re-enter QTextDocumentPrivate::finishEdit() synchronously during undo()/redo()/textChanged().
+    QTimer::singleShot(0, this, [this]() {
+        m_enumSyncPending = false;
+        syncDocumentEnums(false);
+    });
 }
 
 void CodeEditorWidget::syncDocumentEnums(bool forceRefresh) {
@@ -1894,7 +1910,9 @@ void CodeEditorWidget::lineNumberAreaPaintEvent(QPaintEvent* event) {
         }
         block = block.next();
         top = bottom;
-        bottom = top + qRound(blockBoundingRect(block).height());
+        if (block.isValid()) {
+            bottom = top + qRound(blockBoundingRect(block).height());
+        }
         ++blockNumber;
     }
 }
@@ -2032,7 +2050,7 @@ void CodeEditorWidget::updateCalltip() {
 
     const QTextCursor tc = textCursor();
     const QString lineText = tc.block().text();
-    const int col = tc.positionInBlock();
+    const int col = qBound(0, tc.positionInBlock(), lineText.size());
 
     // Scan backwards from cursor to find enclosing '(' and argument index
     int depth = 0;
@@ -2082,7 +2100,7 @@ void CodeEditorWidget::updateCalltip() {
 QString CodeEditorWidget::wordUnderCursor() const {
     QTextCursor tc = textCursor();
     const QString line = tc.block().text();
-    int col = tc.positionInBlock();
+    const int col = qBound(0, tc.positionInBlock(), line.size());
     int start = col;
     while (start > 0 && (line[start - 1].isLetterOrNumber() || line[start - 1] == QLatin1Char('_'))) {
         --start;
@@ -2440,6 +2458,22 @@ void CodeEditorWidget::deleteLines() {
         setTextCursor(tc);
         ensureCursorVisible();
     }
+}
+
+void CodeEditorWidget::performUndo() {
+    if (isReadOnly() || !document() || !document()->isUndoAvailable()) return;
+    if (m_completionPopup && m_completionPopup->isVisible()) {
+        m_completionPopup->hide();
+    }
+    QPlainTextEdit::undo();
+}
+
+void CodeEditorWidget::performRedo() {
+    if (isReadOnly() || !document() || !document()->isRedoAvailable()) return;
+    if (m_completionPopup && m_completionPopup->isVisible()) {
+        m_completionPopup->hide();
+    }
+    QPlainTextEdit::redo();
 }
 
 QString CodeEditorWidget::indentUnit() const {
@@ -3297,19 +3331,43 @@ bool CodeEditorWidget::replaceOccurrence(const QString& query,
                                          bool caseSensitive,
                                          bool wholeWord,
                                          int mode) {
-    if (query.isEmpty()) return false;
+    if (query.isEmpty() || isReadOnly()) return false;
+    setSearchHighlight(query, caseSensitive, wholeWord);
+
     QTextCursor tc = textCursor();
     const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
-    if (tc.hasSelection() && QString::compare(tc.selectedText(), query, cs) == 0 && (mode == 0 || mode == 1)) {
+    auto selectionMatchesQuery = [&]() -> bool {
+        if (!tc.hasSelection()) return false;
+        if (QString::compare(tc.selectedText(), query, cs) != 0) return false;
+        if (!wholeWord) return true;
+        QTextCursor probe(document());
+        probe.setPosition(tc.selectionStart());
+        const QTextCursor check = document()->find(query, probe, makeFindFlags(caseSensitive, true, false));
+        return !check.isNull() &&
+               check.selectionStart() == tc.selectionStart() &&
+               check.selectionEnd() == tc.selectionEnd();
+    };
+
+    if ((mode == 0 || mode == 1) && selectionMatchesQuery()) {
+        const int replaceStart = tc.selectionStart();
         tc.insertText(replacement);
+        if (mode == 1) {
+            // Search strictly before the newly inserted replacement so backward search never re-matches inside it
+            tc.setPosition(replaceStart);
+        }
         setTextCursor(tc);
+        ensureCursorVisible();
         findOccurrence(query, caseSensitive, wholeWord, mode);
+        updateExtraSelections();
         return true;
     }
+
     if (findOccurrence(query, caseSensitive, wholeWord, mode)) {
         QTextCursor found = textCursor();
         found.insertText(replacement);
         setTextCursor(found);
+        ensureCursorVisible();
+        updateExtraSelections();
         return true;
     }
     return false;
@@ -3319,18 +3377,27 @@ int CodeEditorWidget::replaceAllOccurrences(const QString& query,
                                             const QString& replacement,
                                             bool caseSensitive,
                                             bool wholeWord) {
-    if (query.isEmpty()) return 0;
+    if (query.isEmpty() || isReadOnly()) return 0;
+    setSearchHighlight(query, caseSensitive, wholeWord);
+
     const auto flags = makeFindFlags(caseSensitive, wholeWord, false);
-    QTextCursor cur(document());
-    cur.beginEditBlock();
-    int count = 0;
-    while (true) {
-        cur = document()->find(query, cur, flags);
-        if (cur.isNull()) break;
-        cur.insertText(replacement);
-        ++count;
+    QTextCursor found = document()->find(query, QTextCursor(document()), flags);
+    if (found.isNull()) {
+        return 0;
     }
-    cur.endEditBlock();
+
+    // Keep a dedicated valid cursor for beginEditBlock/endEditBlock so the block is ALWAYS closed
+    // (calling endEditBlock on a null cursor returned by find() leaves the document's edit block open,
+    // suppressing layout/repaint and making replaced lines render blank!).
+    QTextCursor editGuard(document());
+    editGuard.beginEditBlock();
+    int count = 0;
+    while (!found.isNull()) {
+        found.insertText(replacement);
+        ++count;
+        found = document()->find(query, found, flags);
+    }
+    editGuard.endEditBlock();
     updateExtraSelections();
     return count;
 }
@@ -3361,6 +3428,7 @@ CodeSearchPanel::CodeSearchPanel(bool showAllTabsOption, const QString& allTabsL
 
     m_findBox = new QComboBox(findGrp);
     m_findBox->setEditable(true);
+    m_findBox->setInsertPolicy(QComboBox::NoInsert);
     m_findBox->setFixedHeight(21);
     findLay->addWidget(m_findBox);
 
@@ -3406,6 +3474,7 @@ CodeSearchPanel::CodeSearchPanel(bool showAllTabsOption, const QString& allTabsL
 
     m_replaceBox = new QComboBox(repGrp);
     m_replaceBox->setEditable(true);
+    m_replaceBox->setInsertPolicy(QComboBox::NoInsert);
     m_replaceBox->setFixedHeight(21);
     repLay->addWidget(m_replaceBox);
 
@@ -3474,6 +3543,12 @@ CodeSearchPanel::CodeSearchPanel(bool showAllTabsOption, const QString& allTabsL
         recordComboHistory(m_replaceBox);
         emit replaceAllRequested();
     });
+    if (auto* le = m_findBox->lineEdit()) {
+        connect(le, &QLineEdit::returnPressed, this, [fireFind]() { fireFind(0); });
+    }
+    if (auto* le = m_replaceBox->lineEdit()) {
+        connect(le, &QLineEdit::returnPressed, this, [fireRep]() { fireRep(0); });
+    }
 }
 
 void CodeSearchPanel::recordComboHistory(QComboBox* cb) {

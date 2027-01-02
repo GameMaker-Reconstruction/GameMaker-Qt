@@ -75,6 +75,8 @@ public:
     void insertLineAbove();
     void moveLines(int delta);
     void deleteLines();
+    void performUndo();
+    void performRedo();
     void showSnippetsPopup();
 
     // Find & Replace operations (matching GMS SearchPanel 1:1)
@@ -132,6 +134,7 @@ private:
     bool handleSmartHome(QKeyEvent* event);
     void updateActiveIndentScope();
     void rebuildProjectEnums();
+    void scheduleSyncDocumentEnums();
     void syncDocumentEnums(bool forceRefresh = false);
     bool enumMemberContextAtCursor(QString& outEnumName,
                                    QString& outMemberPrefix,
@@ -174,6 +177,7 @@ private:
     bool m_findCaseSensitive = false;
     bool m_findWholeWord = false;
     bool m_suppressMiddleRelease = false;
+    bool m_enumSyncPending = false;
 };
 
 // 1:1 recreation of GMS TScriptForm / TShaderForm / TCodeForm right-side SearchPanel (185px wide)

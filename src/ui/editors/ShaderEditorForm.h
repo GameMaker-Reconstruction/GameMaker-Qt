@@ -47,6 +47,7 @@ private slots:
 
 private:
     CodeEditorWidget* currentEditor() const;
+    void updateUndoRedoEnabled();
 
     QString m_originalName;
     ShaderResource m_working;
@@ -58,6 +59,8 @@ private:
     QToolBar* m_toolBar = nullptr;
     QLineEdit* m_nameEdit = nullptr;
     QComboBox* m_typeCombo = nullptr;
+    QAction* m_actUndo = nullptr;
+    QAction* m_actRedo = nullptr;
     QAction* m_actFind = nullptr;
     QAction* m_actComplete = nullptr;
     CodeEditorTabBar* m_tabBar = nullptr;

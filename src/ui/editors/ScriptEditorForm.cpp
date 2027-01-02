@@ -61,10 +61,12 @@ ScriptEditorForm::ScriptEditorForm(const QString& resourceKey,
     connect(actSave, &QAction::triggered, this, &ScriptEditorForm::onSaveToFile);
     m_toolBar->addSeparator();
 
-    QAction* actUndo = m_toolBar->addAction(skin.toolbarIcon(4), tr("Undo"));
-    actUndo->setToolTip(tr("Undo the last change"));
-    QAction* actRedo = m_toolBar->addAction(skin.toolbarIcon(60), tr("Redo"));
-    actRedo->setToolTip(tr("Redo the last undo"));
+    m_actUndo = m_toolBar->addAction(skin.toolbarIcon(4), tr("Undo"));
+    m_actUndo->setToolTip(tr("Undo the last change"));
+    m_actUndo->setEnabled(false);
+    m_actRedo = m_toolBar->addAction(skin.toolbarIcon(60), tr("Redo"));
+    m_actRedo->setToolTip(tr("Redo the last undo"));
+    m_actRedo->setEnabled(false);
     m_toolBar->addSeparator();
 
     QAction* actCut = m_toolBar->addAction(skin.toolbarIcon(5), tr("Cut"));
@@ -169,8 +171,9 @@ ScriptEditorForm::ScriptEditorForm(const QString& resourceKey,
     rebuildTabsFromCode(script.name, script.code);
 
     // Wire toolbar <-> active editor
-    connect(actUndo, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->undo(); });
-    connect(actRedo, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->redo(); });
+    connect(m_actUndo, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->performUndo(); });
+    connect(m_actRedo, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->performRedo(); });
+    updateUndoRedoEnabled();
     connect(actCut, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->cut(); });
     connect(actCopy, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->copy(); });
     connect(actPaste, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->paste(); });
@@ -311,6 +314,12 @@ CodeEditorWidget* ScriptEditorForm::createTabEditor(const QString& initialCode) 
     connect(ed, &QPlainTextEdit::textChanged, this, [this]() {
         if (!m_syncingTab) setDirty(true);
     });
+    connect(ed, &QPlainTextEdit::undoAvailable, this, [this, ed](bool) {
+        if (ed == currentEditor()) updateUndoRedoEnabled();
+    });
+    connect(ed, &QPlainTextEdit::redoAvailable, this, [this, ed](bool) {
+        if (ed == currentEditor()) updateUndoRedoEnabled();
+    });
 
     return ed;
 }
@@ -359,6 +368,13 @@ void ScriptEditorForm::rebuildTabsFromCode(const QString& primaryName, const QSt
         }
     }
     onUpdateCursorStatus();
+    updateUndoRedoEnabled();
+}
+
+void ScriptEditorForm::updateUndoRedoEnabled() {
+    auto* ed = currentEditor();
+    if (m_actUndo) m_actUndo->setEnabled(ed && ed->document() && ed->document()->isUndoAvailable());
+    if (m_actRedo) m_actRedo->setEnabled(ed && ed->document() && ed->document()->isRedoAvailable());
 }
 
 int ScriptEditorForm::activeTabIndex() const {
@@ -469,6 +485,7 @@ void ScriptEditorForm::onCurrentTabChanged(int index) {
     }
     if (m_calltipLabel) m_calltipLabel->clear();
     onUpdateCursorStatus();
+    updateUndoRedoEnabled();
 }
 
 void ScriptEditorForm::onAddSubScriptTab() {
@@ -525,6 +542,7 @@ void ScriptEditorForm::onCloseSubScriptTab(int index) {
     }
     setDirty(true);
     onUpdateCursorStatus();
+    updateUndoRedoEnabled();
 }
 
 void ScriptEditorForm::applySkinAndSettings(const AppSettings& settings) {

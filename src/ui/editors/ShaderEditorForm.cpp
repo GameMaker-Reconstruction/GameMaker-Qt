@@ -53,8 +53,10 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     connect(actSave, &QAction::triggered, this, &ShaderEditorForm::onSaveToFile);
     m_toolBar->addSeparator();
 
-    QAction* actUndo = m_toolBar->addAction(skin.toolbarIcon(4), tr("Undo"));
-    QAction* actRedo = m_toolBar->addAction(skin.toolbarIcon(60), tr("Redo"));
+    m_actUndo = m_toolBar->addAction(skin.toolbarIcon(4), tr("Undo"));
+    m_actUndo->setEnabled(false);
+    m_actRedo = m_toolBar->addAction(skin.toolbarIcon(60), tr("Redo"));
+    m_actRedo->setEnabled(false);
     m_toolBar->addSeparator();
 
     QAction* actCut = m_toolBar->addAction(skin.toolbarIcon(5), tr("Cut"));
@@ -165,8 +167,8 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
         }
     });
 
-    connect(actUndo, &QAction::triggered, this, [this]() { currentEditor()->undo(); });
-    connect(actRedo, &QAction::triggered, this, [this]() { currentEditor()->redo(); });
+    connect(m_actUndo, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->performUndo(); });
+    connect(m_actRedo, &QAction::triggered, this, [this]() { if (auto* e = currentEditor()) e->performRedo(); });
     connect(actCut, &QAction::triggered, this, [this]() { currentEditor()->cut(); });
     connect(actCopy, &QAction::triggered, this, [this]() { currentEditor()->copy(); });
     connect(actPaste, &QAction::triggered, this, [this]() { currentEditor()->paste(); });
@@ -179,6 +181,12 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
 
     auto wireEd = [this](CodeEditorWidget* ed) {
         connect(ed, &QPlainTextEdit::textChanged, this, [this]() { setDirty(true); });
+        connect(ed, &QPlainTextEdit::undoAvailable, this, [this, ed](bool) {
+            if (ed == currentEditor()) updateUndoRedoEnabled();
+        });
+        connect(ed, &QPlainTextEdit::redoAvailable, this, [this, ed](bool) {
+            if (ed == currentEditor()) updateUndoRedoEnabled();
+        });
         connect(ed, &QPlainTextEdit::cursorPositionChanged, this, &ShaderEditorForm::onUpdateCursorStatus);
         connect(ed, &QPlainTextEdit::blockCountChanged, this, [this](int) { onUpdateCursorStatus(); });
         connect(ed, &CodeEditorWidget::overwriteModeChanged, this, [this, ed](bool ovr) {
@@ -197,6 +205,7 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
         m_editorStack->setCurrentIndex(idx);
         if (m_insLabel) m_insLabel->setText(currentEditor()->overwriteMode() ? tr("OVR") : tr("INS"));
         onUpdateCursorStatus();
+        updateUndoRedoEnabled();
     });
 
     connect(m_searchPanel, &CodeSearchPanel::searchPatternChanged, this, [this](const QString& q, bool cs, bool ww) {
@@ -212,8 +221,21 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
         }
     });
     connect(m_searchPanel, &CodeSearchPanel::replaceRequested, this, [this](int mode) {
-        currentEditor()->replaceOccurrence(m_searchPanel->findText(), m_searchPanel->replaceText(),
-                                           m_searchPanel->caseSensitive(), m_searchPanel->wholeWord(), mode);
+        const QString q = m_searchPanel->findText();
+        const QString r = m_searchPanel->replaceText();
+        const bool cs = m_searchPanel->caseSensitive();
+        const bool ww = m_searchPanel->wholeWord();
+        if (currentEditor()->replaceOccurrence(q, r, cs, ww, mode)) {
+            return;
+        }
+        if (m_searchPanel->replaceInAllTabs()) {
+            const int other = (m_tabBar->currentIndex() == 0) ? 1 : 0;
+            CodeEditorWidget* otherEd = (other == 0) ? m_vertexEditor : m_fragmentEditor;
+            const int edgeMode = (mode == 1 || mode == 3) ? 3 : 2;
+            if (otherEd && otherEd->replaceOccurrence(q, r, cs, ww, edgeMode)) {
+                m_tabBar->setCurrentIndex(other);
+            }
+        }
     });
     connect(m_searchPanel, &CodeSearchPanel::replaceAllRequested, this, [this]() {
         if (m_searchPanel->replaceInAllTabs()) {
@@ -234,7 +256,14 @@ ShaderEditorForm::ShaderEditorForm(const QString& resourceKey,
     });
     setDirty(false);
     onUpdateCursorStatus();
+    updateUndoRedoEnabled();
     KeyBindingsRuntime::instance().autoBindFormAnchors(QStringLiteral("ShaderForm"), this);
+}
+
+void ShaderEditorForm::updateUndoRedoEnabled() {
+    auto* ed = currentEditor();
+    if (m_actUndo) m_actUndo->setEnabled(ed && ed->document() && ed->document()->isUndoAvailable());
+    if (m_actRedo) m_actRedo->setEnabled(ed && ed->document() && ed->document()->isRedoAvailable());
 }
 
 CodeEditorWidget* ShaderEditorForm::currentEditor() const {

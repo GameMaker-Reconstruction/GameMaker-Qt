@@ -73,6 +73,7 @@ private:
     CodeEditorWidget* currentEditor() const;
     CodeEditorWidget* createTabEditor(const QString& initialCode);
     void rebuildTabsFromCode(const QString& primaryName, const QString& rawCode);
+    void updateUndoRedoEnabled();
     QString generateUniqueSubScriptName() const;
     bool tabNameUsedLocally(const QString& name, int ignoreIdx = -1) const;
 
@@ -86,6 +87,8 @@ private:
 
     QToolBar* m_toolBar = nullptr;
     QLineEdit* m_nameEdit = nullptr;
+    QAction* m_actUndo = nullptr;
+    QAction* m_actRedo = nullptr;
     QAction* m_actFind = nullptr;
     QAction* m_actCheck = nullptr;
     QAction* m_actComplete = nullptr;

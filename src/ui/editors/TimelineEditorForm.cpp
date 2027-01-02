@@ -183,6 +183,7 @@ void TimelineEditorForm::syncCurrentMomentActions() {
 }
 
 void TimelineEditorForm::sortAndRefreshMoments(int selectStep) {
+    m_currentMomentIdx = -1;
     std::sort(m_working.moments.begin(), m_working.moments.end(),
               [](const TimelineMoment& a, const TimelineMoment& b) { return a.step < b.step; });
 
@@ -193,15 +194,15 @@ void TimelineEditorForm::sortAndRefreshMoments(int selectStep) {
         m_momentList->addItem(tr("Step %1").arg(m_working.moments[i].step));
         if (m_working.moments[i].step == selectStep) selRow = i;
     }
-    m_momentList->blockSignals(false);
 
     if (m_working.moments.isEmpty()) {
-        m_currentMomentIdx = -1;
+        m_momentList->blockSignals(false);
         m_actionList->setActions({});
         return;
     }
     if (selRow < 0) selRow = 0;
     m_momentList->setCurrentRow(selRow);
+    m_momentList->blockSignals(false);
     onMomentSelectionChanged(selRow);
 }
 

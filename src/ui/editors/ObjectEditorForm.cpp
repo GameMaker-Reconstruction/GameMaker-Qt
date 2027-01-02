@@ -552,6 +552,7 @@ void ObjectEditorForm::sortEventsCanonically() {
 }
 
 void ObjectEditorForm::refreshEventList(int selectRow) {
+    m_currentEventIdx = -1;
     m_eventList->blockSignals(true);
     m_eventList->clear();
     for (const auto& ev : m_working.events) {
@@ -559,15 +560,15 @@ void ObjectEditorForm::refreshEventList(int selectRow) {
         it->setData(kEventRoleType, ev.eventType);
         it->setData(kEventRoleObjName, ev.eventObjName);
     }
-    m_eventList->blockSignals(false);
 
     if (m_working.events.isEmpty()) {
-        m_currentEventIdx = -1;
+        m_eventList->blockSignals(false);
         m_actionList->setActions({});
         return;
     }
     const int target = (selectRow >= 0 && selectRow < m_working.events.size()) ? selectRow : 0;
     m_eventList->setCurrentRow(target);
+    m_eventList->blockSignals(false);
     onEventSelectionChanged(target);
 }
 
@@ -737,6 +738,7 @@ void ObjectEditorForm::onAddEvent() {
     const ObjectEvent target = chosen;
     m_working.events.append(std::move(chosen));
     sortEventsCanonically();
+    m_currentEventIdx = -1;
     refreshEventList(findEventIndex(target));
     setDirty(true);
 }
@@ -756,6 +758,7 @@ void ObjectEditorForm::onChangeEvent() {
     const ObjectEvent target = chosen;
     m_working.events[m_currentEventIdx] = std::move(chosen);
     sortEventsCanonically();
+    m_currentEventIdx = -1;
     refreshEventList(findEventIndex(target));
     setDirty(true);
 }
